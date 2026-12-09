@@ -1,0 +1,22 @@
+services:
+  shiguang-workbench:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: shiguang-workbench
+    restart: unless-stopped
+    ports:
+      - "${HOST_PORT:-3000}:3000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATA_DIR: /app/data
+      # Optional: set SYNC_PASSPHRASE and SESSION_SECRET in your .env file
+      # SYNC_PASSPHRASE: ${SYNC_PASSPHRASE:-}
+      # SESSION_SECRET: ${SESSION_SECRET:-}
+    volumes:
+      # Persistent workbench state + automatic server-side backups
+      - ./data:/app/data

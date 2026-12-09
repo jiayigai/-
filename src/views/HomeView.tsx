@@ -1,0 +1,751 @@
+import React, { useMemo, useState } from 'react';
+import { ArrowRight, BellRing, Check, Edit3, Printer } from 'lucide-react';
+import { useWorkbench } from '../context/WorkbenchContext';
+import { EventModal, TaskModal } from '../components/Modals';
+import type { CalendarEvent, ScoreRoutine, TaskItem } from '../types/workbench';
+import {
+  blankDailySheet,
+  calcDayScore,
+  calcScoreGlobalStats,
+  emptyScoreRecord,
+  evalFreqHygiene,
+  formatDate,
+  FREQ_HYGIENE_RULES,
+  minutesOf,
+  normalizeDailySheet,
+  pad,
+  TIME_BLOCKS,
+  today,
+  uid,
+  weekday,
+  weekStartOf,
+} from '../utils/defaults';
+
+interface CoreHabitDef {
+  id: string;
+  label: string;
+  sub: string;
+  isOn: (r: ScoreRoutine) => boolean;
+  toggle: (r: ScoreRoutine, next: boolean) => void;
+}
+
+const CORE_HABITS: CoreHabitDef[] = [
+  {
+    id: 'earlySleep',
+    label: '早睡早起',
+    sub: '按时入睡',
+    isOn: (r) => Boolean(r.sleepOnTime),
+    toggle: (r, next) => {
+      r.sleepOnTime = next;
+    },
+  },
+  {
+    id: 'phoneControl',
+    label: '手机节制',
+    sub: '醒来与躺卧不刷',
+    isOn: (r) => Boolean(r.wakeNoPhone && r.noLyingPhone),
+    toggle: (r, next) => {
+      r.wakeNoPhone = next;
+      r.noLyingPhone = next;
+    },
+  },
+  {
+    id: 'keepTidy',
+    label: '保持整洁',
+    sub: '桌面物品归位',
+    isOn: (r) => Boolean(r.tidy),
+    toggle: (r, next) => {
+      r.tidy = next;
+    },
+  },
+  {
+    id: 'cleanDiet',
+    label: '饮食健康',
+    sub: '三餐干净饮食',
+    isOn: (r) => Boolean(r.cleanDiet),
+    toggle: (r, next) => {
+      r.cleanDiet = next;
+    },
+  },
+];
+
+export const HomeView: React.FC = () => {
+  const {
+    state,
+    setPage,
+    updateDailySheet,
+    updateWeeklyGoal,
+    saveTask,
+    toggleTask,
+    saveEvent,
+    mutateScoreRecord,
+    toast,
+  } = useWorkbench();
+
+  const t = today();
+  const weekStart = weekStartOf(t);
+  const daily = state.daily[t] ? normalizeDailySheet(state.daily[t]) : blankDailySheet();
+  const weekGoal = state.weeklyGoals[weekStart] || '';
+
+  const [editingTask, setEditingTask] = useState<Partial<TaskItem> | null>(null);
+  const [editingEvent, setEditingEvent] = useState<Partial<CalendarEvent> | null>(null);
+  const [newTodoDrafts, setNewTodoDrafts] = useState<Record<number, string>>({});
+
+  const todayTasks = useMemo(
+    () => state.tasks.filter((task) => !task.deleted && task.due === t),
+    [state.tasks, t],
+  );
+  const openTasks = useMemo(() => {
+    const rank = { high: 0, medium: 1, low: 2 };
+    return todayTasks
+      .filter((task) => !task.done)
+      .sort(
+        (a, b) =>
+          (rank[a.priority] ?? 1) - (rank[b.priority] ?? 1) ||
+          (a.time || '99:99').localeCompare(b.time || '99:99'),
+      );
+  }, [todayTasks]);
+
+  const todayEvents = useMemo(
+    () => state.events.filter((e) => e.date === t),
+    [state.events, t],
+  );
+
+  const hs = state.habitScore;
+  const homeScoreRec = hs.records[t] || emptyScoreRecord(t, hs.rules);
+  const homeDayScore = hs.records[t]?.scoreSnapshot || calcDayScore(homeScoreRec, hs.rules.weights, hs.rules, t, hs.records);
+  const homeGlobal = useMemo(() => calcScoreGlobalStats(hs, t), [hs, t]);
+  const dueHygieneReminders = useMemo(() => {
+    const ev = evalFreqHygiene(t, hs.records[t], hs.records, hs.rules.weights);
+    return FREQ_HYGIENE_RULES.map((rule) => ({ rule, info: ev.details[rule.field] })).filter(
+      ({ info }) => info && info.needsReminder && !info.doneToday,
+    );
+  }, [hs.records, hs.rules.weights, t]);
+
+  const todoSlots = useMemo(() => {
+    const list = openTasks.slice(0, 7);
+    const blanks = Math.max(0, 7 - list.length);
+    return [...list, ...Array<TaskItem | null>(blanks).fill(null)].slice(0, 7);
+  }, [openTasks]);
+
+  const createInlineTodo = (slotIdx: number, raw: string) => {
+    const text = raw.trim();
+    if (!text) return;
+    const created: TaskItem = {
+      id: uid(),
+      title: text,
+      note: '',
+      due: t,
+      time: '',
+      priority: 'medium',
+      tags: [],
+      repeat: 'none',
+      quadrant: 'q2',
+      done: false,
+      completedAt: null,
+      createdAt: new Date().toISOString(),
+      deleted: false,
+      deletedAt: null,
+      subtasks: [],
+      focusMinutes: 0,
+    };
+    saveTask(created);
+    setNewTodoDrafts((prev) => ({ ...prev, [slotIdx]: '' }));
+    toast('已加入今日待办');
+  };
+
+  const doneCount = todayTasks.filter((task) => task.done).length;
+
+  return (
+    <div className="max-w-[960px] mx-auto">
+      {/* Toolbar */}
+      <div className="no-print flex flex-wrap items-center justify-between gap-3 mb-4">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--muted)] tabular-nums">
+          <span className="font-medium text-[var(--ink)]">{formatDate(t, true)}</span>
+          <span aria-hidden="true">·</span>
+          <span>{weekday(t)}</span>
+          <span aria-hidden="true">·</span>
+          <span>
+            {doneCount} / {todayTasks.length} 已完成
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>{openTasks.length} 件待办</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => window.print()}
+          className="px-3.5 py-2 rounded-lg border border-[var(--line)] bg-[var(--surface-strong)] text-xs font-medium text-[var(--soft-ink)] hover:bg-[var(--surface-subtle)] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+        >
+          <Printer className="w-3.5 h-3.5" />
+          <span>打印 / 存为 PDF</span>
+        </button>
+      </div>
+
+      {/* Printable A4 Paper Sheet */}
+      <section
+        aria-label="每日计划纸面"
+        className="daily-paper-sheet rounded-xl border border-[var(--paper-line)] bg-[var(--paper)] text-[var(--paper-ink)] p-4 sm:p-6 shadow-sm"
+      >
+        {/* Sheet Head */}
+        <header className="grid grid-cols-1 md:grid-cols-[1fr_220px] gap-4 md:gap-6 items-start">
+          <div>
+            <div className="flex items-baseline gap-3 mb-3">
+              <h1 className="font-serif-display text-2xl sm:text-3xl font-bold tracking-wider">每日计划</h1>
+              <span className="text-[11px] tracking-[0.22em] text-[var(--paper-muted)] uppercase">Daily Plan</span>
+            </div>
+
+            <div className="flex flex-wrap items-baseline gap-2 pb-1.5 border-b border-dashed border-[var(--paper-line)] text-xs">
+              <span className="tabular-nums font-medium">{formatDate(t, true)}</span>
+              <span className="text-[var(--paper-muted)]">·</span>
+              <span>{weekday(t)}</span>
+              <span className="text-[var(--paper-muted)]">·</span>
+              <span className="text-[var(--paper-muted)]">天气</span>
+              <input
+                value={daily.weather}
+                maxLength={16}
+                placeholder="晴"
+                onChange={(e) =>
+                  updateDailySheet(t, (s) => ({ ...s, weather: e.target.value }))
+                }
+                className="w-24 bg-transparent border-0 border-b border-dashed border-[var(--paper-line)] px-1 py-0.5 text-xs focus:outline-none focus:border-[var(--paper-accent)]"
+              />
+            </div>
+
+            <div className="flex items-baseline gap-2.5 mt-3">
+              <span className="text-[11px] text-[var(--paper-muted)] shrink-0">本周目标</span>
+              <input
+                value={weekGoal}
+                maxLength={80}
+                placeholder="这一周想推进的一件大事"
+                onChange={(e) => updateWeeklyGoal(weekStart, e.target.value)}
+                className="flex-1 bg-transparent border-0 border-b border-dashed border-[var(--paper-line)] px-1 py-0.5 text-xs focus:outline-none focus:border-[var(--paper-accent)]"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[11px] text-[var(--paper-muted)] mb-1.5">今日关键词</label>
+            <textarea
+              rows={3}
+              maxLength={60}
+              value={daily.keyword}
+              placeholder="一句话写下今天的重心"
+              onChange={(e) =>
+                updateDailySheet(t, (s) => ({ ...s, keyword: e.target.value }))
+              }
+              className="w-full rounded-md bg-[var(--paper-accent-soft)] border border-transparent focus:border-[var(--paper-accent)] focus:bg-transparent px-2.5 py-2 text-xs leading-relaxed resize-none focus:outline-none"
+            />
+          </div>
+        </header>
+
+        {/* Double rule divider */}
+        <div className="h-1 my-4 border-t-2 border-[var(--paper-ink)] border-b border-[var(--paper-line)]" />
+
+        {/* Main 2-column body */}
+        <div className="grid grid-cols-1 md:grid-cols-[1.06fr_1fr] gap-7 items-stretch">
+          {/* Left: 8 Time Blocks */}
+          <section className="flex flex-col">
+            <div className="flex items-center gap-2 mb-2.5">
+              <span className="w-2 h-2 bg-[var(--paper-accent)] shrink-0" />
+              <h2 className="text-xs font-bold tracking-wider">时间块</h2>
+              <span className="ml-auto text-[10px] tracking-[0.2em] text-[var(--paper-muted)] uppercase">
+                Time Blocks
+              </span>
+            </div>
+
+            <div className="flex-1 flex flex-col">
+              {TIME_BLOCKS.map(([start, end, hint]) => {
+                const from = minutesOf(start);
+                const to = minutesOf(end);
+                const items = [
+                  ...todayTasks
+                    .filter((task) => task.time && minutesOf(task.time) >= from && minutesOf(task.time) < to)
+                    .map((task) => ({ kind: 'task' as const, task, at: task.time })),
+                  ...todayEvents
+                    .filter((ev) => ev.start && minutesOf(ev.start) >= from && minutesOf(ev.start) < to)
+                    .map((ev) => ({ kind: 'event' as const, ev, at: ev.start })),
+                ].sort((a, b) => a.at.localeCompare(b.at));
+
+                return (
+                  <div
+                    key={start}
+                    onClick={() => setEditingTask({ due: t, time: start })}
+                    title={`点击添加 ${start}–${end} 的安排`}
+                    className="group flex-1 grid grid-cols-[74px_1fr] gap-2 items-start min-h-[38px] py-1 px-1 border-b border-dashed border-[var(--paper-line)] hover:bg-[var(--paper-accent-soft)] cursor-pointer transition-colors"
+                  >
+                    <div className="pt-0.5 text-[11px] font-mono-num text-[var(--paper-muted)] leading-snug">
+                      <div>
+                        {start}–{end}
+                      </div>
+                      {hint && (
+                        <div className="text-[10px] text-[var(--paper-accent)] font-sans mt-0.5">
+                          {hint}
+                        </div>
+                      )}
+                    </div>
+                    <div className="space-y-1 min-w-0">
+                      {items.length > 0 ? (
+                        items.map((item) =>
+                          item.kind === 'task' ? (
+                            <div
+                              key={item.task.id}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingTask(item.task);
+                              }}
+                              className="flex items-center gap-1.5 text-xs rounded px-1 py-0.5 hover:bg-[var(--paper-accent-soft)]"
+                            >
+                              <button
+                                type="button"
+                                aria-label="切换任务完成状态"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleTask(item.task.id);
+                                }}
+                                className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center shrink-0 ${
+                                  item.task.done
+                                    ? 'bg-[var(--paper-accent)] border-[var(--paper-accent)] text-white'
+                                    : 'border-[var(--paper-rule)]'
+                                }`}
+                              >
+                                {item.task.done && <Check className="w-2.5 h-2.5" />}
+                              </button>
+                              <span
+                                className={`flex-1 truncate ${
+                                  item.task.done ? 'line-through text-[var(--paper-muted)]' : ''
+                                }`}
+                              >
+                                {item.task.title}
+                              </span>
+                              <span className="font-mono-num text-[10px] text-[var(--paper-muted)] shrink-0">
+                                {item.task.time}
+                              </span>
+                            </div>
+                          ) : (
+                            <div
+                              key={item.ev.id}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingEvent(item.ev);
+                              }}
+                              className="flex items-center gap-1.5 text-xs rounded px-1 py-0.5 hover:bg-[var(--paper-accent-soft)]"
+                            >
+                              <span className="w-1.5 h-1.5 rotate-45 bg-[var(--paper-accent)] shrink-0" />
+                              <span className="flex-1 truncate font-medium">{item.ev.title}</span>
+                              <span className="font-mono-num text-[10px] text-[var(--paper-muted)] shrink-0">
+                                {item.ev.start}
+                                {item.ev.end ? `–${item.ev.end}` : ''}
+                              </span>
+                            </div>
+                          ),
+                        )
+                      ) : (
+                        <span className="text-[10px] text-[var(--paper-accent)] opacity-0 group-hover:opacity-100 transition-opacity">
+                          + 添加安排
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Right column */}
+          <div className="flex flex-col space-y-4">
+            {/* Top 3 (strictly independent from To-do list) */}
+            <section>
+              <div className="flex items-center gap-2 mb-2">
+                <span className="w-2 h-2 bg-[var(--paper-accent)] shrink-0" />
+                <h2 className="text-xs font-bold tracking-wider">三件要事</h2>
+                <span className="ml-auto text-[10px] tracking-[0.2em] text-[var(--paper-muted)] uppercase">
+                  Top 3
+                </span>
+              </div>
+              {[0, 1, 2].map((i) => {
+                const item = daily.top3[i] || { text: '', done: false };
+                return (
+                  <div
+                    key={i}
+                    className="grid grid-cols-[20px_1fr_20px] gap-2 items-center py-1.5 border-b border-dashed border-[var(--paper-line)]"
+                  >
+                    <span
+                      className={`w-4 h-4 rounded-full text-[10px] font-mono-num flex items-center justify-center ${
+                        item.done
+                          ? 'border border-[var(--paper-accent)] text-[var(--paper-accent)]'
+                          : 'bg-[var(--paper-accent)] text-white dark:text-[#1f211d]'
+                      }`}
+                    >
+                      {i + 1}
+                    </span>
+                    <input
+                      value={item.text}
+                      maxLength={60}
+                      placeholder={i === 0 ? '独立填写今日最重要的那一件' : ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        updateDailySheet(t, (s) => {
+                          const nextTop3 = [...s.top3];
+                          nextTop3[i] = { ...nextTop3[i], text: val };
+                          return { ...s, top3: nextTop3 };
+                        });
+                      }}
+                      className={`w-full bg-transparent text-xs focus:outline-none ${
+                        item.done ? 'line-through text-[var(--paper-muted)]' : ''
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      aria-label={`标记第 ${i + 1} 件要事完成`}
+                      onClick={() =>
+                        updateDailySheet(
+                          t,
+                          (s) => {
+                            const nextTop3 = [...s.top3];
+                            nextTop3[i] = { ...nextTop3[i], done: !nextTop3[i].done };
+                            return { ...s, top3: nextTop3 };
+                          },
+                          true,
+                        )
+                      }
+                      className={`w-4 h-4 rounded border flex items-center justify-center ${
+                        item.done
+                          ? 'bg-[var(--paper-accent)] border-[var(--paper-accent)] text-white'
+                          : 'border-[var(--paper-rule)]'
+                      }`}
+                    >
+                      {item.done && <Check className="w-2.5 h-2.5" />}
+                    </button>
+                  </div>
+                );
+              })}
+            </section>
+
+            {/* Independent To-do List */}
+            <section className="pt-3 border-t border-[var(--paper-rule)]">
+              <div className="flex items-center gap-2 mb-2">
+                <span className="w-2 h-2 bg-[var(--paper-accent)] shrink-0" />
+                <h2 className="text-xs font-bold tracking-wider">待办清单</h2>
+                <span className="ml-auto text-[10px] tracking-[0.2em] text-[var(--paper-muted)] uppercase">
+                  To-do
+                </span>
+              </div>
+              {todoSlots.map((task, idx) =>
+                task ? (
+                  <div
+                    key={task.id}
+                    className="group grid grid-cols-[18px_1fr_22px] gap-2 items-center py-1.5 border-b border-dashed border-[var(--paper-line)]"
+                  >
+                    <button
+                      type="button"
+                      aria-label="完成待办"
+                      onClick={() => toggleTask(task.id)}
+                      className="w-3.5 h-3.5 rounded border border-[var(--paper-rule)] hover:border-[var(--paper-accent)] flex items-center justify-center"
+                    />
+                    <input
+                      defaultValue={task.title}
+                      onBlur={(e) => {
+                        const val = e.target.value.trim();
+                        if (!val) {
+                          e.target.value = task.title;
+                        } else if (val !== task.title) {
+                          saveTask({ ...task, title: val });
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                      }}
+                      className="w-full bg-transparent text-xs focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      title="编辑日期与优先级"
+                      onClick={() => setEditingTask(task)}
+                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 text-[var(--paper-muted)] hover:text-[var(--paper-accent)] p-0.5 transition-opacity"
+                    >
+                      <Edit3 className="w-3 h-3" />
+                    </button>
+                  </div>
+                ) : (
+                  <div
+                    key={`blank-${idx}`}
+                    className="grid grid-cols-[18px_1fr_22px] gap-2 items-center py-1.5 border-b border-dashed border-[var(--paper-line)]"
+                  >
+                    <span className="w-3.5 h-3.5 rounded border border-[var(--paper-line)]" />
+                    <input
+                      value={newTodoDrafts[idx] || ''}
+                      onChange={(e) =>
+                        setNewTodoDrafts((prev) => ({ ...prev, [idx]: e.target.value }))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          createInlineTodo(idx, newTodoDrafts[idx] || '');
+                        }
+                      }}
+                      onBlur={() => {
+                        if ((newTodoDrafts[idx] || '').trim()) {
+                          createInlineTodo(idx, newTodoDrafts[idx] || '');
+                        }
+                      }}
+                      placeholder={idx === openTasks.length ? '写一条待办，回车新增' : ''}
+                      className="w-full bg-transparent text-xs focus:outline-none"
+                    />
+                    <span />
+                  </div>
+                ),
+              )}
+              <p className="no-print text-[10px] text-[var(--paper-muted)] mt-2">
+                与三件要事互相独立 · 直接在横线上输入并回车即可新增今日待办
+              </p>
+            </section>
+
+            {/* Core 4 Habits synced with Habit Score v2.1 */}
+            <section className="pt-2.5 border-t border-[var(--paper-rule)]">
+              <div className="flex items-center gap-2 mb-2">
+                <span className="w-2 h-2 bg-[var(--paper-accent)] shrink-0" />
+                <h2 className="text-xs font-bold tracking-wider">核心习惯</h2>
+                <span className="ml-auto text-[10px] tracking-[0.2em] text-[var(--paper-muted)] uppercase">
+                  Core Habits
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {CORE_HABITS.map((habit) => {
+                  const on = habit.isOn(homeScoreRec.routine);
+                  return (
+                    <button
+                      key={habit.id}
+                      type="button"
+                      onClick={() =>
+                        mutateScoreRecord(t, (rec) => {
+                          habit.toggle(rec.routine, !on);
+                        })
+                      }
+                      className={`rounded-md border px-2.5 py-2 text-left flex items-center gap-2 transition-colors ${
+                        on
+                          ? 'border-[var(--paper-accent)] bg-[var(--paper-accent-soft)] text-[var(--paper-ink)]'
+                          : 'border-dashed border-[var(--paper-line)] hover:border-[var(--paper-rule)] text-[var(--paper-ink)]'
+                      }`}
+                    >
+                      <span
+                        className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                          on
+                            ? 'bg-[var(--paper-accent)] border-[var(--paper-accent)] text-white animate-check-pop'
+                            : 'border-[var(--paper-rule)]'
+                        }`}
+                      >
+                        {on && <Check className="w-2.5 h-2.5" />}
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-xs font-semibold leading-tight truncate">{habit.label}</span>
+                        <span className="block text-[10px] text-[var(--paper-muted)] leading-tight truncate mt-0.5">
+                          {habit.sub}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+                {dueHygieneReminders.length > 0 && (
+                  <div className="no-print col-span-2 rounded-md border border-[var(--paper-accent)]/45 bg-[var(--paper-accent-soft)] px-2.5 py-2 space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--paper-accent)]">
+                      <BellRing className="w-3.5 h-3.5 shrink-0" />
+                      <span>周期习惯自动提醒（已同步今日待办）</span>
+                    </div>
+                    <div className="space-y-1">
+                      {dueHygieneReminders.map(({ rule, info }) => (
+                        <div key={rule.field} className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="truncate text-[var(--paper-ink)]">
+                            {rule.label} · {info.gap !== null && info.gap > rule.penaltyAfterDays ? `已超 ${info.gap} 天` : '明日即扣分'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              mutateScoreRecord(t, (rec) => {
+                                rec.routine[rule.field] = true;
+                              })
+                            }
+                            className="px-2 py-0.5 rounded border border-[var(--paper-accent)] text-[10px] font-medium text-[var(--paper-accent)] hover:bg-[var(--paper-accent)] hover:text-white shrink-0 transition-colors"
+                          >
+                            完成
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPage('score')}
+                  className="col-span-2 flex items-center justify-between pt-1.5 mt-0.5 border-t border-dashed border-[var(--paper-line)] text-xs text-[var(--paper-accent)] hover:underline"
+                >
+                  <span className="font-mono-num">
+                    今日 {homeDayScore.net >= 0 ? '+' : ''}
+                    {homeDayScore.net} 分 · 可用积分 {homeGlobal.availablePts}
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </section>
+
+            {/* Memo (formerly 随手记) */}
+            <section className="pt-3 border-t border-[var(--paper-rule)] flex-1 flex flex-col">
+              <div className="flex items-center gap-2 mb-2">
+                <span className="w-2 h-2 bg-[var(--paper-accent)] shrink-0" />
+                <h2 className="text-xs font-bold tracking-wider">备忘录</h2>
+                <span className="ml-auto text-[10px] tracking-[0.2em] text-[var(--paper-muted)] uppercase">
+                  Memo
+                </span>
+              </div>
+              <textarea
+                rows={4}
+                value={daily.notes}
+                onChange={(e) =>
+                  updateDailySheet(t, (s) => ({ ...s, notes: e.target.value }))
+                }
+                placeholder="小事、提醒、长期计划的推进记录…"
+                className="flex-1 w-full bg-transparent border-0 border-b border-dashed border-[var(--paper-line)] py-1 text-xs leading-7 resize-y focus:outline-none"
+              />
+            </section>
+          </div>
+        </div>
+
+        {/* Footer: Review / Tomorrow / Mood */}
+        <footer className="grid grid-cols-1 md:grid-cols-3 gap-6 mt-5 pt-4 border-t-2 border-[var(--paper-ink)]">
+          <section>
+            <div className="flex items-center gap-2 mb-2">
+              <h2 className="text-xs font-bold tracking-wider">今日复盘</h2>
+              <span className="text-[10px] tracking-[0.18em] text-[var(--paper-muted)] uppercase">Review</span>
+            </div>
+            {(
+              [
+                ['done', '做到'],
+                ['missed', '没做到'],
+                ['reason', '原因'],
+                ['improve', '改进'],
+              ] as const
+            ).map(([key, label]) => (
+              <div key={key} className="grid grid-cols-[44px_1fr] gap-2 items-center py-1">
+                <span className="text-[11px] font-semibold">{label}</span>
+                <input
+                  maxLength={80}
+                  value={daily.review[key] || ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    updateDailySheet(t, (s) => ({
+                      ...s,
+                      review: { ...s.review, [key]: val },
+                    }));
+                  }}
+                  className="w-full bg-transparent border-0 border-b border-dashed border-[var(--paper-line)] py-0.5 text-xs focus:outline-none focus:border-[var(--paper-accent)]"
+                />
+              </div>
+            ))}
+          </section>
+
+          <section>
+            <div className="flex items-center gap-2 mb-2">
+              <h2 className="text-xs font-bold tracking-wider">明日重点</h2>
+              <span className="text-[10px] tracking-[0.18em] text-[var(--paper-muted)] uppercase">Tomorrow</span>
+            </div>
+            {[0, 1, 2, 3].map((idx) => (
+              <div
+                key={idx}
+                className="grid grid-cols-[20px_1fr] gap-2 items-center py-1.5 border-b border-dashed border-[var(--paper-line)]"
+              >
+                <span className="font-mono-num text-[10px] text-[var(--paper-muted)]">{pad(idx + 1)}</span>
+                <input
+                  maxLength={60}
+                  value={daily.tomorrow[idx] || ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    updateDailySheet(t, (s) => {
+                      const next = [...s.tomorrow];
+                      next[idx] = val;
+                      return { ...s, tomorrow: next };
+                    });
+                  }}
+                  className="w-full bg-transparent text-xs focus:outline-none"
+                />
+              </div>
+            ))}
+          </section>
+
+          <section>
+            <div className="flex items-center gap-2 mb-2">
+              <h2 className="text-xs font-bold tracking-wider">状态</h2>
+              <span className="text-[10px] tracking-[0.18em] text-[var(--paper-muted)] uppercase">Mood</span>
+            </div>
+            {(
+              [
+                ['energy', '精力', '弱 → 强'],
+                ['focus', '专注', '散 → 聚'],
+              ] as const
+            ).map(([field, label, hint]) => (
+              <div key={field} className="grid grid-cols-[34px_auto_1fr] gap-2.5 items-center py-1.5">
+                <span className="text-[11px] font-semibold">{label}</span>
+                <div className="flex items-center gap-1.5">
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      aria-label={`${label} ${n} 分`}
+                      onClick={() =>
+                        updateDailySheet(
+                          t,
+                          (s) => ({ ...s, [field]: s[field] === n ? 0 : n }),
+                          true,
+                        )
+                      }
+                      className={`w-3.5 h-3.5 rounded-full border transition-colors ${
+                        daily[field] >= n
+                          ? 'bg-[var(--paper-accent)] border-[var(--paper-accent)]'
+                          : 'border-[var(--paper-rule)]'
+                      }`}
+                    />
+                  ))}
+                </div>
+                <span className="text-[10px] text-[var(--paper-muted)] text-right">{hint}</span>
+              </div>
+            ))}
+            <div className="grid grid-cols-[34px_1fr] gap-2.5 items-center py-1">
+              <span className="text-[11px] font-semibold">心情</span>
+              <input
+                maxLength={20}
+                placeholder="平静 / 充实"
+                value={daily.mood}
+                onChange={(e) => updateDailySheet(t, (s) => ({ ...s, mood: e.target.value }))}
+                className="w-full bg-transparent border-0 border-b border-dashed border-[var(--paper-line)] py-0.5 text-xs focus:outline-none"
+              />
+            </div>
+            <div className="grid grid-cols-[34px_1fr] gap-2.5 items-center py-1">
+              <span className="text-[11px] font-semibold">感恩</span>
+              <input
+                maxLength={60}
+                placeholder="今天想谢谢的一件事"
+                value={daily.gratitude}
+                onChange={(e) => updateDailySheet(t, (s) => ({ ...s, gratitude: e.target.value }))}
+                className="w-full bg-transparent border-0 border-b border-dashed border-[var(--paper-line)] py-0.5 text-xs focus:outline-none"
+              />
+            </div>
+          </section>
+        </footer>
+      </section>
+
+      {editingTask && (
+        <TaskModal
+          initial={editingTask}
+          onSave={saveTask}
+          onClose={() => setEditingTask(null)}
+        />
+      )}
+      {editingEvent && (
+        <EventModal
+          initial={editingEvent}
+          defaultDate={t}
+          onSave={saveEvent}
+          onClose={() => setEditingEvent(null)}
+        />
+      )}
+    </div>
+  );
+};

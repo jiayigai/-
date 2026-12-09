@@ -1,0 +1,771 @@
+import 'dotenv/config';
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import { WebSocket, WebSocketServer } from 'ws';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const IS_PROD = process.env.NODE_ENV === 'production';
+const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, 'data'));
+const STATE_FILE = path.join(DATA_DIR, 'workbench.json');
+const AUTH_FILE = path.join(DATA_DIR, 'auth.json');
+const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
+const MAX_BACKUPS = 30;
+const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const MIN_PASSPHRASE_LEN = 8;
+
+// Signing secret for Bearer tokens: env override or per-process cryptographic fallback
+const SESSION_SECRET =
+  process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
+    ? process.env.SESSION_SECRET.trim()
+    : crypto.randomBytes(32).toString('hex');
+
+interface StoredStateEnvelope {
+  revision: number;
+  updatedAt: string;
+  state: Record<string, unknown>;
+}
+
+interface StoredAuthRecord {
+  salt: string;
+  hash: string;
+  createdAt: string;
+}
+
+interface BackupMeta {
+  id: string;
+  createdAt: string;
+  reason: string;
+  taskCount: number;
+  shoppingCount: number;
+  scoreDays: number;
+}
+
+interface BackupFileEnvelope extends BackupMeta {
+  revision: number;
+  state: Record<string, unknown>;
+}
+
+interface AuthSocketMeta {
+  authenticated: boolean;
+  clientId: string;
+  isAlive: boolean;
+}
+
+// Per-IP rate limiter for auth endpoints (15 attempts / 15 min)
+const authAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function checkAuthRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const entry = authAttempts.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    authAttempts.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
+    return true;
+  }
+  if (entry.count >= 15) return false;
+  entry.count += 1;
+  return true;
+}
+
+function resetAuthRateLimit(ip: string) {
+  authAttempts.delete(ip);
+}
+
+// Periodic cleanup of expired rate-limit entries
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of authAttempts.entries()) {
+    if (v.resetAt <= now) authAttempts.delete(k);
+  }
+}, 5 * 60 * 1000).unref();
+
+// Serialized async write queue to keep disk writes atomic and race-free
+let writeQueue: Promise<void> = Promise.resolve();
+
+function enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
+  const result = writeQueue.then(task, task);
+  writeQueue = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
+async function ensureDataDirs() {
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  await fs.mkdir(BACKUPS_DIR, { recursive: true });
+}
+
+async function atomicWriteJson(filePath: string, data: unknown) {
+  await ensureDataDirs();
+  const tmpPath = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  await fs.writeFile(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+  await fs.rename(tmpPath, filePath);
+}
+
+function getEnvPassphrase(): string {
+  return String(process.env.SYNC_PASSPHRASE || '').trim();
+}
+
+async function readAuthRecord(): Promise<StoredAuthRecord | null> {
+  try {
+    const raw = await fs.readFile(AUTH_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<StoredAuthRecord>;
+    if (typeof parsed.salt === 'string' && typeof parsed.hash === 'string') {
+      return {
+        salt: parsed.salt,
+        hash: parsed.hash,
+        createdAt: String(parsed.createdAt || new Date().toISOString()),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function hashPassphrase(passphrase: string, salt = crypto.randomBytes(16).toString('hex')): StoredAuthRecord {
+  const derived = crypto.scryptSync(passphrase, salt, 64).toString('hex');
+  return { salt, hash: derived, createdAt: new Date().toISOString() };
+}
+
+function timingSafeCompareStrings(a: string, b: string): boolean {
+  const digA = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const digB = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(digA, digB);
+}
+
+async function verifyPassphrase(candidate: string): Promise<boolean> {
+  const trimmed = candidate.trim();
+  if (!trimmed) return false;
+  const envPass = getEnvPassphrase();
+  if (envPass) {
+    return timingSafeCompareStrings(trimmed, envPass);
+  }
+  const stored = await readAuthRecord();
+  if (!stored) return false;
+  const derived = crypto.scryptSync(trimmed, stored.salt, 64);
+  const storedBuf = Buffer.from(stored.hash, 'hex');
+  if (derived.length !== storedBuf.length) return false;
+  return crypto.timingSafeEqual(derived, storedBuf);
+}
+
+async function getAuthStatus(): Promise<{ configured: boolean; viaEnv: boolean }> {
+  const envPass = getEnvPassphrase();
+  if (envPass) return { configured: true, viaEnv: true };
+  const stored = await readAuthRecord();
+  return { configured: Boolean(stored), viaEnv: false };
+}
+
+function issueSessionToken(): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      sub: 'workbench-owner',
+      iat: Date.now(),
+      exp: Date.now() + TOKEN_TTL_MS,
+      nonce: crypto.randomBytes(8).toString('hex'),
+    }),
+    'utf8',
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifySessionToken(token: string | undefined): boolean {
+  if (!token || typeof token !== 'string') return false;
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [payload, sig] = parts;
+  if (!payload || !sig) return false;
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  if (!timingSafeCompareStrings(sig, expected)) return false;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { exp?: number };
+    return typeof parsed.exp === 'number' && parsed.exp > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+function extractBearerToken(req: Request): string | undefined {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return undefined;
+  return authHeader.slice(7).trim();
+}
+
+function requireSyncAuth(req: Request, res: Response, next: NextFunction) {
+  const token = extractBearerToken(req);
+  if (!verifySessionToken(token)) {
+    res.status(401).json({ error: '未授权或同步会话已过期，请重新验证同步口令' });
+    return;
+  }
+  next();
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v && typeof v === 'object' && !Array.isArray(v));
+}
+
+function isValidWorkbenchPayload(v: unknown): v is Record<string, unknown> {
+  if (!isPlainObject(v)) return false;
+  return (
+    Array.isArray(v.tasks) ||
+    Array.isArray(v.shoppingList) ||
+    isPlainObject(v.habitScore) ||
+    isPlainObject(v.daily) ||
+    isPlainObject(v.plans)
+  );
+}
+
+function summarizeWorkbenchState(state: Record<string, unknown>): {
+  taskCount: number;
+  shoppingCount: number;
+  scoreDays: number;
+} {
+  const tasks = Array.isArray(state.tasks) ? state.tasks : [];
+  const taskCount = tasks.filter((t) => isPlainObject(t) && !t.deleted).length;
+  const shoppingCount = Array.isArray(state.shoppingList) ? state.shoppingList.length : 0;
+  const hs = isPlainObject(state.habitScore) ? state.habitScore : null;
+  const records = hs && isPlainObject(hs.records) ? hs.records : null;
+  const scoreDays = records ? Object.keys(records).length : 0;
+  return { taskCount, shoppingCount, scoreDays };
+}
+
+let cachedEnvelope: StoredStateEnvelope | null = null;
+let lastAutoBackupAt = 0;
+
+async function readStoredState(): Promise<StoredStateEnvelope | null> {
+  if (cachedEnvelope) return cachedEnvelope;
+  try {
+    const raw = await fs.readFile(STATE_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<StoredStateEnvelope>;
+    if (isValidWorkbenchPayload(parsed.state)) {
+      cachedEnvelope = {
+        revision: Math.max(1, Number(parsed.revision) || 1),
+        updatedAt: String(parsed.updatedAt || new Date().toISOString()),
+        state: parsed.state,
+      };
+      return cachedEnvelope;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function listServerBackups(): Promise<BackupMeta[]> {
+  await ensureDataDirs();
+  try {
+    const entries = await fs.readdir(BACKUPS_DIR);
+    const jsonFiles = entries
+      .filter((name) => name.endsWith('.json') && /^[a-zA-Z0-9_-]+\.json$/.test(name))
+      .sort()
+      .reverse()
+      .slice(0, MAX_BACKUPS);
+
+    const metas: BackupMeta[] = [];
+    for (const file of jsonFiles) {
+      try {
+        const resolved = path.resolve(BACKUPS_DIR, file);
+        if (!resolved.startsWith(BACKUPS_DIR + path.sep)) continue;
+        const raw = await fs.readFile(resolved, 'utf8');
+        const parsed = JSON.parse(raw) as Partial<BackupFileEnvelope>;
+        if (parsed.id && isValidWorkbenchPayload(parsed.state)) {
+          const stats = summarizeWorkbenchState(parsed.state);
+          metas.push({
+            id: String(parsed.id),
+            createdAt: String(parsed.createdAt || new Date().toISOString()),
+            reason: String(parsed.reason || '服务器自动备份'),
+            taskCount: Number.isFinite(parsed.taskCount) ? Number(parsed.taskCount) : stats.taskCount,
+            shoppingCount: Number.isFinite(parsed.shoppingCount) ? Number(parsed.shoppingCount) : stats.shoppingCount,
+            scoreDays: Number.isFinite(parsed.scoreDays) ? Number(parsed.scoreDays) : stats.scoreDays,
+          });
+        }
+      } catch {
+        // Ignore malformed backup entries
+      }
+    }
+    return metas;
+  } catch {
+    return [];
+  }
+}
+
+async function writeServerBackup(envelope: StoredStateEnvelope, reason: string): Promise<BackupMeta> {
+  await ensureDataDirs();
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const id = `srv_${stamp}_${crypto.randomBytes(3).toString('hex')}`;
+  const stats = summarizeWorkbenchState(envelope.state);
+  const backupDoc: BackupFileEnvelope = {
+    id,
+    createdAt: new Date().toISOString(),
+    reason,
+    revision: envelope.revision,
+    taskCount: stats.taskCount,
+    shoppingCount: stats.shoppingCount,
+    scoreDays: stats.scoreDays,
+    state: envelope.state,
+  };
+  const targetPath = path.resolve(BACKUPS_DIR, `${id}.json`);
+  if (!targetPath.startsWith(BACKUPS_DIR + path.sep)) {
+    throw new Error('Invalid backup path');
+  }
+  await atomicWriteJson(targetPath, backupDoc);
+
+  // Prune oldest backups beyond MAX_BACKUPS
+  const files = (await fs.readdir(BACKUPS_DIR))
+    .filter((f) => f.endsWith('.json') && /^[a-zA-Z0-9_-]+\.json$/.test(f))
+    .sort()
+    .reverse();
+  for (const stale of files.slice(MAX_BACKUPS)) {
+    const stalePath = path.resolve(BACKUPS_DIR, stale);
+    if (stalePath.startsWith(BACKUPS_DIR + path.sep)) {
+      await fs.unlink(stalePath).catch(() => undefined);
+    }
+  }
+
+  lastAutoBackupAt = Date.now();
+  return {
+    id: backupDoc.id,
+    createdAt: backupDoc.createdAt,
+    reason: backupDoc.reason,
+    taskCount: backupDoc.taskCount,
+    shoppingCount: backupDoc.shoppingCount,
+    scoreDays: backupDoc.scoreDays,
+  };
+}
+
+async function saveStateAtomic(
+  nextState: Record<string, unknown>,
+  options?: { backupReason?: string; forceBackup?: boolean },
+): Promise<StoredStateEnvelope> {
+  return enqueueWrite(async () => {
+    const prev = await readStoredState();
+    if (prev) {
+      const prevStats = summarizeWorkbenchState(prev.state);
+      const nextStats = summarizeWorkbenchState(nextState);
+      const shrank =
+        (prevStats.taskCount > 0 && (nextStats.taskCount === 0 || prevStats.taskCount - nextStats.taskCount >= 2)) ||
+        (prevStats.shoppingCount > 0 && prevStats.shoppingCount - nextStats.shoppingCount >= 3) ||
+        (prevStats.scoreDays > 0 && nextStats.scoreDays < prevStats.scoreDays);
+      const periodicDue = Date.now() - lastAutoBackupAt > 30 * 60 * 1000;
+
+      if (options?.forceBackup) {
+        await writeServerBackup(prev, options.backupReason || '操作前服务器自动备份');
+      } else if (shrank) {
+        await writeServerBackup(prev, '检测到数据量减少前自动保护快照');
+      } else if (periodicDue && (prevStats.taskCount > 0 || prevStats.shoppingCount > 0 || prevStats.scoreDays > 0)) {
+        await writeServerBackup(prev, '服务器定时安全快照');
+      }
+    }
+
+    const nextEnvelope: StoredStateEnvelope = {
+      revision: (prev?.revision || 0) + 1,
+      updatedAt: new Date().toISOString(),
+      state: nextState,
+    };
+    await atomicWriteJson(STATE_FILE, nextEnvelope);
+    cachedEnvelope = nextEnvelope;
+    return nextEnvelope;
+  });
+}
+
+async function startServer() {
+  await ensureDataDirs();
+
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '10mb' }));
+
+  const httpServer = http.createServer(app);
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 10 * 1024 * 1024 });
+  const socketMeta = new WeakMap<WebSocket, AuthSocketMeta>();
+
+  const getConnectedDeviceCount = () => {
+    let count = 0;
+    for (const client of wss.clients) {
+      if (client.readyState === WebSocket.OPEN && socketMeta.get(client)?.authenticated) {
+        count += 1;
+      }
+    }
+    return count;
+  };
+
+  const broadcastPresence = () => {
+    const msg = JSON.stringify({
+      type: 'presence',
+      connectedDevices: getConnectedDeviceCount(),
+    });
+    for (const client of wss.clients) {
+      if (client.readyState === WebSocket.OPEN && socketMeta.get(client)?.authenticated) {
+        client.send(msg);
+      }
+    }
+  };
+
+  const broadcastStateUpdated = (envelope: StoredStateEnvelope, sourceClientId?: string) => {
+    const msg = JSON.stringify({
+      type: 'state:updated',
+      revision: envelope.revision,
+      updatedAt: envelope.updatedAt,
+      sourceClientId: sourceClientId || '',
+      state: envelope.state,
+    });
+    for (const client of wss.clients) {
+      const meta = socketMeta.get(client);
+      if (client.readyState !== WebSocket.OPEN || !meta?.authenticated) continue;
+      if (sourceClientId && meta.clientId === sourceClientId) continue;
+      client.send(msg);
+    }
+  };
+
+  // Handle WebSocket upgrade ONLY for /ws/sync (preserve Vite dev HMR upgrades)
+  httpServer.on('upgrade', (req, socket, head) => {
+    const pathname = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`).pathname;
+    if (pathname !== '/ws/sync') return;
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
+  });
+
+  wss.on('connection', (ws) => {
+    const meta: AuthSocketMeta = { authenticated: false, clientId: '', isAlive: true };
+    socketMeta.set(ws, meta);
+
+    const authTimeout = setTimeout(() => {
+      if (!meta.authenticated && ws.readyState === WebSocket.OPEN) {
+        ws.close(4001, 'Authentication timeout');
+      }
+    }, 8000);
+
+    ws.on('pong', () => {
+      meta.isAlive = true;
+    });
+
+    ws.on('message', async (rawBuf) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(rawBuf.toString('utf8')) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      if (msg.type === 'ping') {
+        meta.isAlive = true;
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+        }
+        return;
+      }
+
+      if (!meta.authenticated) {
+        if (msg.type !== 'auth' || !verifySessionToken(typeof msg.token === 'string' ? msg.token : undefined)) {
+          ws.close(4001, 'Unauthorized');
+          return;
+        }
+        clearTimeout(authTimeout);
+        meta.authenticated = true;
+        meta.clientId = typeof msg.clientId === 'string' ? msg.clientId.slice(0, 64) : crypto.randomUUID();
+
+        const current = await readStoredState();
+        const stats = current ? summarizeWorkbenchState(current.state) : null;
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(
+            JSON.stringify({
+              type: 'auth:ok',
+              revision: current?.revision || 0,
+              updatedAt: current?.updatedAt || null,
+              hasState: Boolean(current),
+              stats,
+              connectedDevices: getConnectedDeviceCount(),
+            }),
+          );
+        }
+        broadcastPresence();
+        return;
+      }
+
+      if (msg.type === 'state:push' && isValidWorkbenchPayload(msg.state)) {
+        try {
+          const sourceId = typeof msg.clientId === 'string' ? msg.clientId.slice(0, 64) : meta.clientId;
+          const saved = await saveStateAtomic(msg.state);
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: 'state:ack',
+                revision: saved.revision,
+                updatedAt: saved.updatedAt,
+              }),
+            );
+          }
+          broadcastStateUpdated(saved, sourceId);
+        } catch (err) {
+          console.error('WS state:push failed:', err);
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'error', message: '服务器保存失败' }));
+          }
+        }
+      }
+    });
+
+    ws.on('close', () => {
+      clearTimeout(authTimeout);
+      if (meta.authenticated) {
+        broadcastPresence();
+      }
+    });
+  });
+
+  // WebSocket heartbeat to clean up dead mobile connections
+  setInterval(() => {
+    for (const client of wss.clients) {
+      const meta = socketMeta.get(client);
+      if (!meta) continue;
+      if (!meta.isAlive) {
+        client.terminate();
+        continue;
+      }
+      meta.isAlive = false;
+      client.ping();
+    }
+  }, 25_000).unref();
+
+  // ========== REST API ROUTES ==========
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, time: new Date().toISOString() });
+  });
+
+  app.get('/api/sync/status', async (_req, res) => {
+    const authInfo = await getAuthStatus();
+    const current = await readStoredState();
+    res.json({
+      ok: true,
+      configured: authInfo.configured,
+      viaEnv: authInfo.viaEnv,
+      hasState: Boolean(current),
+      revision: current?.revision || 0,
+      updatedAt: current?.updatedAt || null,
+    });
+  });
+
+  // One-time first-run passphrase claim (disabled once claimed OR whenever SYNC_PASSPHRASE env var is set)
+  app.post('/api/sync/setup', async (req, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkAuthRateLimit(ip)) {
+      res.status(429).json({ error: '尝试次数过多，请 15 分钟后再试' });
+      return;
+    }
+
+    const authInfo = await getAuthStatus();
+    if (authInfo.configured) {
+      res.status(403).json({ error: '同步口令已初始化，请直接输入口令登录' });
+      return;
+    }
+
+    const passphrase = typeof req.body?.passphrase === 'string' ? req.body.passphrase.trim() : '';
+    if (passphrase.length < MIN_PASSPHRASE_LEN || passphrase.length > 128) {
+      res.status(400).json({ error: `同步口令长度需在 ${MIN_PASSPHRASE_LEN} 至 128 位之间` });
+      return;
+    }
+
+    try {
+      await enqueueWrite(async () => {
+        const recheck = await getAuthStatus();
+        if (recheck.configured) {
+          throw new Error('ALREADY_CONFIGURED');
+        }
+        const record = hashPassphrase(passphrase);
+        await atomicWriteJson(AUTH_FILE, record);
+      });
+      resetAuthRateLimit(ip);
+      const token = issueSessionToken();
+      res.json({ ok: true, token });
+    } catch (err) {
+      if (err instanceof Error && err.message === 'ALREADY_CONFIGURED') {
+        res.status(403).json({ error: '同步口令已初始化，请直接输入口令登录' });
+        return;
+      }
+      console.error('Setup passphrase error:', err);
+      res.status(500).json({ error: '保存同步口令失败，请检查服务器数据目录权限' });
+    }
+  });
+
+  app.post('/api/sync/login', async (req, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkAuthRateLimit(ip)) {
+      res.status(429).json({ error: '口令错误次数过多，请 15 分钟后再试' });
+      return;
+    }
+
+    const authInfo = await getAuthStatus();
+    if (!authInfo.configured) {
+      res.status(400).json({ error: '服务器尚未设置同步口令，请先初始化口令' });
+      return;
+    }
+
+    const passphrase = typeof req.body?.passphrase === 'string' ? req.body.passphrase : '';
+    const valid = await verifyPassphrase(passphrase);
+    if (!valid) {
+      res.status(401).json({ error: '同步口令不正确' });
+      return;
+    }
+
+    resetAuthRateLimit(ip);
+    const token = issueSessionToken();
+    const current = await readStoredState();
+    const stats = current ? summarizeWorkbenchState(current.state) : null;
+    res.json({
+      ok: true,
+      token,
+      hasState: Boolean(current),
+      revision: current?.revision || 0,
+      updatedAt: current?.updatedAt || null,
+      stats,
+      connectedDevices: getConnectedDeviceCount(),
+    });
+  });
+
+  app.get('/api/sync/state', requireSyncAuth, async (_req, res) => {
+    const current = await readStoredState();
+    const backups = await listServerBackups();
+    res.json({
+      ok: true,
+      hasState: Boolean(current),
+      revision: current?.revision || 0,
+      updatedAt: current?.updatedAt || null,
+      state: current?.state || null,
+      backups,
+      connectedDevices: getConnectedDeviceCount(),
+    });
+  });
+
+  app.put('/api/sync/state', requireSyncAuth, async (req, res) => {
+    const incomingState = req.body?.state;
+    const clientId = typeof req.body?.clientId === 'string' ? req.body.clientId.slice(0, 64) : '';
+    const forceBackup = Boolean(req.body?.forceBackup);
+    const backupReason = typeof req.body?.backupReason === 'string' ? req.body.backupReason.slice(0, 80) : undefined;
+
+    if (!isValidWorkbenchPayload(incomingState)) {
+      res.status(400).json({ error: '提交的工作台数据格式无效' });
+      return;
+    }
+
+    try {
+      const saved = await saveStateAtomic(incomingState, { forceBackup, backupReason });
+      broadcastStateUpdated(saved, clientId);
+      const backups = await listServerBackups();
+      res.json({
+        ok: true,
+        revision: saved.revision,
+        updatedAt: saved.updatedAt,
+        backups,
+      });
+    } catch (err) {
+      console.error('PUT /api/sync/state failed:', err);
+      res.status(500).json({ error: '服务器写入失败，请检查磁盘空间与权限' });
+    }
+  });
+
+  app.get('/api/sync/backups', requireSyncAuth, async (_req, res) => {
+    const backups = await listServerBackups();
+    res.json({ ok: true, backups });
+  });
+
+  app.post('/api/sync/backups/create', requireSyncAuth, async (req, res) => {
+    const current = await readStoredState();
+    if (!current) {
+      res.status(404).json({ error: '服务器暂无可备份数据' });
+      return;
+    }
+    const reason = typeof req.body?.reason === 'string' && req.body.reason.trim()
+      ? req.body.reason.trim().slice(0, 80)
+      : '手动创建服务器快照';
+    const meta = await enqueueWrite(() => writeServerBackup(current, reason));
+    const backups = await listServerBackups();
+    res.json({ ok: true, backup: meta, backups });
+  });
+
+  app.post('/api/sync/backups/:id/restore', requireSyncAuth, async (req, res) => {
+    const rawId = String(req.params.id || '');
+    if (!/^[a-zA-Z0-9_-]{4,80}$/.test(rawId)) {
+      res.status(400).json({ error: '无效的快照编号' });
+      return;
+    }
+    const targetPath = path.resolve(BACKUPS_DIR, `${rawId}.json`);
+    if (!targetPath.startsWith(BACKUPS_DIR + path.sep)) {
+      res.status(400).json({ error: '无效的快照路径' });
+      return;
+    }
+    try {
+      const raw = await fs.readFile(targetPath, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<BackupFileEnvelope>;
+      if (!isValidWorkbenchPayload(parsed.state)) {
+        res.status(400).json({ error: '快照文件内容无效' });
+        return;
+      }
+      const saved = await saveStateAtomic(parsed.state, {
+        forceBackup: true,
+        backupReason: '恢复服务器快照前自动保护',
+      });
+      broadcastStateUpdated(saved);
+      const backups = await listServerBackups();
+      res.json({
+        ok: true,
+        revision: saved.revision,
+        updatedAt: saved.updatedAt,
+        state: saved.state,
+        backups,
+      });
+    } catch {
+      res.status(404).json({ error: '未找到指定服务器快照' });
+    }
+  });
+
+  // Return JSON 404 for unknown /api routes
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found' });
+  });
+
+  // ========== FRONTEND SERVING (DEV VITE MIDDLEWARE / PROD DIST) ==========
+
+  const serveStaticDist = () => {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  };
+
+  if (IS_PROD) {
+    serveStaticDist();
+  } else {
+    try {
+      const { createServer: createViteServer } = await import('vite');
+      const disableHmr = process.env.DISABLE_HMR === 'true';
+      const vite = await createViteServer({
+        server: {
+          middlewareMode: true,
+          hmr: disableHmr ? false : { server: httpServer },
+          watch: disableHmr ? null : {},
+        },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } catch {
+      serveStaticDist();
+    }
+  }
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`[Shiguang Sync Server] listening on http://0.0.0.0:${PORT} (${IS_PROD ? 'production' : 'development'})`);
+  });
+}
+
+void startServer();

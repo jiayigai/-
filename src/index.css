@@ -1,0 +1,407 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --font-serif: "Noto Serif SC", Georgia, "Songti SC", "STSong", serif;
+  --font-sans: "Plus Jakarta Sans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  --canvas: #f3f1ec;
+  --surface: #faf8f4;
+  --surface-strong: #ffffff;
+  --surface-subtle: #edeae2;
+  --ink: #38352e;
+  --soft-ink: #5a564d;
+  --muted: #847f74;
+  --line: rgba(56, 53, 46, 0.11);
+  --line-strong: rgba(56, 53, 46, 0.22);
+
+  --accent: #b78f8b;
+  --accent-deep: #966e6a;
+  --accent-secondary: #8f9e85;
+  --accent-sand: #b89f79;
+  --accent-lavender: #9994ad;
+  --danger: #b56c66;
+
+  --paper: #fffdf7;
+  --paper-ink: #2c2923;
+  --paper-muted: #858074;
+  --paper-line: rgba(56, 51, 42, 0.16);
+  --paper-rule: rgba(56, 51, 42, 0.34);
+  --paper-accent: #4d7553;
+  --paper-accent-soft: rgba(77, 117, 83, 0.08);
+}
+
+.dark {
+  --canvas: #1c1d1a;
+  --surface: #242521;
+  --surface-strong: #2c2d28;
+  --surface-subtle: #31322c;
+  --ink: #ece8df;
+  --soft-ink: #ccc7bc;
+  --muted: #989388;
+  --line: rgba(236, 232, 223, 0.11);
+  --line-strong: rgba(236, 232, 223, 0.22);
+
+  --paper: #23241f;
+  --paper-ink: #ece8df;
+  --paper-muted: #9a958a;
+  --paper-line: rgba(236, 232, 223, 0.15);
+  --paper-rule: rgba(236, 232, 223, 0.3);
+  --paper-accent: #9db48f;
+  --paper-accent-soft: rgba(157, 180, 143, 0.12);
+}
+
+html {
+  font-family: var(--font-sans);
+  background-color: var(--canvas);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background-color: var(--canvas);
+  color: var(--ink);
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+.font-serif-display {
+  font-family: var(--font-serif);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Safe area bottom padding for mobile PWA */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+/* Custom subtle scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 9999px;
+}
+
+/* Tactile check-in micro-animation */
+@keyframes checkPop {
+  0% {
+    transform: scale(0.86);
+  }
+  55% {
+    transform: scale(1.08);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.animate-check-pop {
+  animation: checkPop 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Desktop Pet Animations (DeepSeek Harness motion inspired) */
+@keyframes petFloat {
+  0%, 100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-4px) rotate(-1.2deg);
+  }
+}
+
+@keyframes petJump {
+  0%, 100% {
+    transform: translateY(0) scale(1);
+  }
+  30% {
+    transform: translateY(-14px) scale(1.06, 0.96);
+  }
+  55% {
+    transform: translateY(-2px) scale(0.95, 1.04);
+  }
+  78% {
+    transform: translateY(-8px) scale(1.03);
+  }
+}
+
+@keyframes petAngryShake {
+  0%, 100% {
+    transform: translateX(0) rotate(0deg);
+  }
+  15% {
+    transform: translateX(-5px) rotate(-5deg);
+  }
+  30% {
+    transform: translateX(5px) rotate(5deg);
+  }
+  45% {
+    transform: translateX(-4px) rotate(-4deg);
+  }
+  60% {
+    transform: translateX(4px) rotate(4deg);
+  }
+  75% {
+    transform: translateX(-2px) rotate(-2deg);
+  }
+}
+
+@keyframes petCelebrate {
+  0% {
+    transform: translateY(0) rotate(0deg) scale(1);
+  }
+  25% {
+    transform: translateY(-14px) rotate(-12deg) scale(1.08);
+  }
+  55% {
+    transform: translateY(-16px) rotate(12deg) scale(1.1);
+  }
+  80% {
+    transform: translateY(-4px) rotate(-4deg) scale(1.02);
+  }
+  100% {
+    transform: translateY(0) rotate(0deg) scale(1);
+  }
+}
+
+@keyframes petTailWag {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(10deg);
+  }
+}
+
+@keyframes petAhogeSway {
+  0%, 100% {
+    transform: rotate(-4deg);
+  }
+  50% {
+    transform: rotate(8deg);
+  }
+}
+
+@keyframes petFinTwitch {
+  0%, 88%, 100% {
+    transform: rotate(0deg);
+  }
+  92% {
+    transform: rotate(-7deg);
+  }
+  96% {
+    transform: rotate(4deg);
+  }
+}
+
+@keyframes petDragSway {
+  0%, 100% {
+    transform: rotate(-5deg);
+  }
+  50% {
+    transform: rotate(5deg);
+  }
+}
+
+@keyframes petHeartFloat {
+  0% {
+    opacity: 0;
+    transform: translateY(4px) scale(0.7);
+  }
+  35% {
+    opacity: 1;
+    transform: translateY(-4px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-16px) scale(0.85);
+  }
+}
+
+@keyframes bubblePop {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Blind-Box Lottery Opening Animations */
+@keyframes boxShake {
+  0%, 100% {
+    transform: rotate(0deg) scale(1);
+  }
+  15% {
+    transform: rotate(-8deg) scale(1.04);
+  }
+  30% {
+    transform: rotate(8deg) scale(1.06);
+  }
+  45% {
+    transform: rotate(-10deg) scale(1.08);
+  }
+  60% {
+    transform: rotate(10deg) scale(1.1);
+  }
+  75% {
+    transform: rotate(-6deg) scale(1.12);
+  }
+  90% {
+    transform: rotate(6deg) scale(1.14);
+  }
+}
+
+@keyframes boxBurst {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.4);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.22);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.6);
+  }
+}
+
+@keyframes cardReveal {
+  0% {
+    opacity: 0;
+    transform: perspective(700px) rotateY(75deg) scale(0.84);
+  }
+  65% {
+    opacity: 1;
+    transform: perspective(700px) rotateY(-6deg) scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(700px) rotateY(0deg) scale(1);
+  }
+}
+
+.pet-idle {
+  animation: petFloat 3.4s ease-in-out infinite;
+}
+.pet-praise {
+  animation: petJump 680ms cubic-bezier(0.22, 1, 0.36, 1) 2;
+}
+.pet-angry {
+  animation: petAngryShake 460ms ease-in-out 2;
+}
+.pet-celebrate {
+  animation: petCelebrate 760ms cubic-bezier(0.22, 1, 0.36, 1) 2;
+}
+.pet-drag {
+  animation: petDragSway 420ms ease-in-out infinite;
+}
+.pet-tail {
+  transform-box: fill-box;
+  transform-origin: left center;
+  animation: petTailWag 2.1s ease-in-out infinite;
+}
+.pet-ahoge {
+  transform-box: fill-box;
+  transform-origin: bottom center;
+  animation: petAhogeSway 2.8s ease-in-out infinite;
+}
+.pet-fin-left {
+  transform-box: fill-box;
+  transform-origin: right center;
+  animation: petFinTwitch 5.2s ease-in-out infinite;
+}
+.pet-fin-right {
+  transform-box: fill-box;
+  transform-origin: left center;
+  animation: petFinTwitch 5.2s ease-in-out 0.3s infinite;
+}
+.pet-heart-float {
+  animation: petHeartFloat 1.3s ease-out infinite;
+}
+.animate-bubble-pop {
+  animation: bubblePop 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.animate-box-shake {
+  animation: boxShake 720ms ease-in-out infinite;
+}
+.animate-box-burst {
+  animation: boxBurst 680ms ease-out forwards;
+}
+.animate-card-reveal {
+  animation: cardReveal 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-check-pop,
+  .animate-spin,
+  .pet-idle,
+  .pet-praise,
+  .pet-angry,
+  .pet-celebrate,
+  .pet-drag,
+  .pet-tail,
+  .pet-ahoge,
+  .pet-fin-left,
+  .pet-fin-right,
+  .pet-heart-float,
+  .animate-bubble-pop,
+  .animate-box-shake,
+  .animate-box-burst,
+  .animate-card-reveal {
+    animation: none !important;
+  }
+}
+
+/* A4 Print mode for Daily Plan paper sheet */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 9mm;
+  }
+  .no-print {
+    display: none !important;
+  }
+  html,
+  body {
+    background: #ffffff !important;
+    color: #1b1a16 !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+  .daily-paper-sheet {
+    max-width: none !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    color: #1b1a16 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .daily-paper-sheet input::placeholder,
+  .daily-paper-sheet textarea::placeholder {
+    color: transparent !important;
+  }
+}

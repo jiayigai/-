@@ -1,0 +1,236 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Personal workbench preferences, theme settings, and weekly goals for an authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "maxLength": 40 },
+        "dark": { "type": "boolean" },
+        "accent": { "type": "string", "enum": ["rose", "sage", "lavender", "sand"] },
+        "focusMinutes": { "type": "number" },
+        "weeklyGoals": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "userName", "dark", "accent", "focusMinutes", "weeklyGoals", "createdAt", "updatedAt"]
+    },
+    "DailySheet": {
+      "title": "DailySheet",
+      "description": "One day's printable Daily Plan paper sheet (keyword, weather, independent Top 3, memo notes, review, tomorrow focus, and mood).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "keyword": { "type": "string", "maxLength": 120 },
+        "weather": { "type": "string", "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 10000 },
+        "top3": { "type": "array" },
+        "review": { "type": "object" },
+        "tomorrow": { "type": "array" },
+        "energy": { "type": "number" },
+        "focus": { "type": "number" },
+        "mood": { "type": "string", "maxLength": 40 },
+        "gratitude": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "date", "keyword", "weather", "notes", "top3", "review", "tomorrow", "energy", "focus", "mood", "gratitude", "createdAt", "updatedAt"]
+    },
+    "DayPlan": {
+      "title": "DayPlan",
+      "description": "Morning, afternoon, and evening draggable plan columns for a given date.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "morning": { "type": "array" },
+        "afternoon": { "type": "array" },
+        "evening": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "date", "morning", "afternoon", "evening", "createdAt", "updatedAt"]
+    },
+    "TaskItem": {
+      "title": "TaskItem",
+      "description": "Individual to-do item with priority, Eisenhower quadrant, due date/time, recurrence, subtasks, and soft-delete trash state.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "note": { "type": "string", "maxLength": 4000 },
+        "due": { "type": "string", "maxLength": 10 },
+        "time": { "type": "string", "maxLength": 10 },
+        "priority": { "type": "string", "enum": ["high", "medium", "low"] },
+        "tags": { "type": "array" },
+        "repeat": { "type": "string", "enum": ["none", "daily", "weekly", "monthly"] },
+        "quadrant": { "type": "string", "enum": ["q1", "q2", "q3", "q4"] },
+        "done": { "type": "boolean" },
+        "completedAt": { "type": "string", "maxLength": 40 },
+        "deleted": { "type": "boolean" },
+        "deletedAt": { "type": "string", "maxLength": 40 },
+        "subtasks": { "type": "array" },
+        "focusMinutes": { "type": "number" },
+        "recurrenceSourceId": { "type": "string", "maxLength": 128 },
+        "recurrenceDate": { "type": "string", "maxLength": 10 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "title", "note", "due", "time", "priority", "tags", "repeat", "quadrant", "done", "deleted", "subtasks", "focusMinutes", "createdAt", "updatedAt"]
+    },
+    "CalendarEvent": {
+      "title": "CalendarEvent",
+      "description": "Scheduled calendar event displayed in both the monthly calendar and daily time blocks.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "start": { "type": "string", "maxLength": 10 },
+        "end": { "type": "string", "maxLength": 10 },
+        "note": { "type": "string", "maxLength": 2000 },
+        "color": { "type": "string", "enum": ["rose", "sage", "sand", "lavender"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "title", "date", "start", "end", "note", "color", "createdAt", "updatedAt"]
+    },
+    "LongPlan": {
+      "title": "LongPlan",
+      "description": "Multi-day long-term plan with milestones tracked across calendar and summary dashboard.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "start": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "end": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "note": { "type": "string", "maxLength": 2000 },
+        "color": { "type": "string", "enum": ["rose", "sage", "sand", "lavender"] },
+        "milestones": { "type": "array" },
+        "routines": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "title", "start", "end", "note", "color", "milestones", "createdAt", "updatedAt"]
+    },
+    "ScoreConfig": {
+      "title": "ScoreConfig",
+      "description": "Habit scoring v2.2 exchange rate, versioned weights, reward catalog, achievements, and redemption ledger.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "rate": { "type": "number" },
+        "rules": { "type": "object" },
+        "rewards": { "type": "array" },
+        "redemptions": { "type": "array" },
+        "achievements": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "rate", "rules", "rewards", "redemptions", "createdAt", "updatedAt"]
+    },
+    "ScoreRecord": {
+      "title": "ScoreRecord",
+      "description": "One day's habit and growth score record with frozen rule weights and score snapshot.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "mode": { "type": "string", "enum": ["normal", "duty", "monday", "sunday"] },
+        "routine": { "type": "object" },
+        "growth": { "type": "object" },
+        "mind": { "type": "object" },
+        "bonus": { "type": "object" },
+        "penalty": { "type": "object" },
+        "ruleVersion": { "type": "number" },
+        "appliedWeights": { "type": "object" },
+        "scoreSnapshot": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "date", "mode", "routine", "growth", "mind", "bonus", "penalty", "ruleVersion", "appliedWeights", "scoreSnapshot", "createdAt", "updatedAt"]
+    },
+    "MicroBreakState": {
+      "title": "MicroBreakState",
+      "description": "5-8 minute micro-break timer settings, daily count, IELTS mode, and micro-notes.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "minutes": { "type": "number" },
+        "muted": { "type": "boolean" },
+        "ieltsMode": { "type": "string", "enum": ["speak", "silent"] },
+        "doneDate": { "type": "string", "maxLength": 10 },
+        "doneCount": { "type": "number" },
+        "notes": { "type": "object" },
+        "planTasks": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "minutes", "muted", "ieltsMode", "doneDate", "doneCount", "notes", "planTasks", "createdAt", "updatedAt"]
+    },
+    "ShoppingItem": {
+      "title": "ShoppingItem",
+      "description": "Categorized shopping checklist item with star priority and purchased status.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "note": { "type": "string", "maxLength": 200 },
+        "starred": { "type": "boolean" },
+        "done": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "name", "category", "note", "starred", "done", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Root user document containing settings and weekly goals."
+    },
+    "/users/{userId}/dailySheets/{dateId}": {
+      "schema": { "$ref": "#/entities/DailySheet" },
+      "description": "Daily Plan paper sheets keyed by YYYY-MM-DD."
+    },
+    "/users/{userId}/dayPlans/{dateId}": {
+      "schema": { "$ref": "#/entities/DayPlan" },
+      "description": "Morning/afternoon/evening day plans keyed by YYYY-MM-DD."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/TaskItem" },
+      "description": "Personal to-do tasks and subtasks."
+    },
+    "/users/{userId}/events/{eventId}": {
+      "schema": { "$ref": "#/entities/CalendarEvent" },
+      "description": "Calendar events."
+    },
+    "/users/{userId}/longPlans/{planId}": {
+      "schema": { "$ref": "#/entities/LongPlan" },
+      "description": "Multi-day long-term plans and milestones."
+    },
+    "/users/{userId}/scoreConfig/{configId}": {
+      "schema": { "$ref": "#/entities/ScoreConfig" },
+      "description": "Habit scoring v2.0 configuration, rewards, and redemption history."
+    },
+    "/users/{userId}/scoreRecords/{dateId}": {
+      "schema": { "$ref": "#/entities/ScoreRecord" },
+      "description": "Daily habit score records keyed by YYYY-MM-DD."
+    },
+    "/users/{userId}/microBreak/{docId}": {
+      "schema": { "$ref": "#/entities/MicroBreakState" },
+      "description": "Micro-break state and micro-notes."
+    },
+    "/users/{userId}/shoppingItems/{itemId}": {
+      "schema": { "$ref": "#/entities/ShoppingItem" },
+      "description": "Personal shopping checklist items."
+    }
+  }
+}

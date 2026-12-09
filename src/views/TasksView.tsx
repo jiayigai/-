@@ -1,0 +1,360 @@
+import React, { useMemo, useState } from 'react';
+import { Check, Clock, Edit3, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { useWorkbench } from '../context/WorkbenchContext';
+import { TaskModal } from '../components/Modals';
+import type { TaskItem } from '../types/workbench';
+import { dueLabel, isOverdue, PRIORITY_NAMES, taskProgress } from '../utils/defaults';
+
+type TaskFilter = 'all' | 'active' | 'done' | 'overdue' | 'trash';
+type TaskSort = 'due' | 'created' | 'priority';
+
+export const TasksView: React.FC = () => {
+  const {
+    state,
+    saveTask,
+    toggleTask,
+    toggleSubtask,
+    softDeleteTask,
+    restoreTask,
+    deleteTaskForever,
+  } = useWorkbench();
+
+  const [filter, setFilter] = useState<TaskFilter>('all');
+  const [selectedTag, setSelectedTag] = useState<string>('all');
+  const [sortBy, setSortBy] = useState<TaskSort>('due');
+  const [search, setSearch] = useState('');
+  const [editingTask, setEditingTask] = useState<Partial<TaskItem> | null>(null);
+
+  const activeTasks = useMemo(() => state.tasks.filter((t) => !t.deleted), [state.tasks]);
+  const trashCount = useMemo(() => state.tasks.filter((t) => t.deleted).length, [state.tasks]);
+  const allTags = useMemo(
+    () => [...new Set(activeTasks.flatMap((t) => t.tags || []))],
+    [activeTasks],
+  );
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    let list = filter === 'trash' ? state.tasks.filter((t) => t.deleted) : [...activeTasks];
+    if (filter === 'active') list = list.filter((t) => !t.done);
+    if (filter === 'done') list = list.filter((t) => t.done);
+    if (filter === 'overdue') list = list.filter(isOverdue);
+    if (selectedTag !== 'all' && filter !== 'trash') {
+      list = list.filter((t) => (t.tags || []).includes(selectedTag));
+    }
+    if (q) {
+      list = list.filter((t) =>
+        `${t.title} ${t.note} ${(t.tags || []).join(' ')}`.toLowerCase().includes(q),
+      );
+    }
+    const pOrder = { high: 0, medium: 1, low: 2 };
+    list.sort(
+      sortBy === 'created'
+        ? (a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')
+        : sortBy === 'priority'
+          ? (a, b) => pOrder[a.priority] - pOrder[b.priority]
+          : (a, b) => (a.due || '9999').localeCompare(b.due || '9999') || a.time.localeCompare(b.time),
+    );
+    return list;
+  }, [activeTasks, filter, search, selectedTag, sortBy, state.tasks]);
+
+  const filters: Array<[TaskFilter, string]> = [
+    ['all', '全部'],
+    ['active', '进行中'],
+    ['done', '已完成'],
+    ['overdue', '已逾期'],
+    ['trash', trashCount > 0 ? `回收站 ${trashCount}` : '回收站'],
+  ];
+
+  return (
+    <div className="max-w-5xl mx-auto">
+      <div className="flex flex-wrap items-start justify-between gap-4 mb-6">
+        <div>
+          <h1 className="font-serif-display text-2xl font-bold text-[var(--ink)]">待办事项</h1>
+          <p className="text-xs text-[var(--muted)] mt-1">记录一切，实时同步至所有设备，也允许自己温和推进</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setEditingTask({})}
+          className="px-4 py-2 rounded-lg text-xs font-medium text-white bg-[var(--accent)] hover:opacity-90 inline-flex items-center gap-1.5 whitespace-nowrap"
+        >
+          <Plus className="w-4 h-4" /> 新建任务
+        </button>
+      </div>
+
+      {/* Controls */}
+      <div className="flex flex-wrap items-center gap-3 mb-4">
+        <div className="relative flex-1 min-w-[200px] max-w-sm">
+          <Search className="w-4 h-4 text-[var(--muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="搜索任务、备注或标签…"
+            className="w-full rounded-lg border border-[var(--line)] bg-[var(--surface-strong)] pl-9 pr-3 py-2 text-xs text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+          />
+        </div>
+
+        <div className="inline-flex items-center gap-1 p-1 rounded-lg border border-[var(--line)] bg-[var(--surface-strong)] overflow-x-auto">
+          {filters.map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setFilter(k)}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                filter === k
+                  ? 'bg-[var(--accent)] text-white'
+                  : 'text-[var(--soft-ink)] hover:bg-[var(--surface-subtle)]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <select
+          value={sortBy}
+          onChange={(e) => setSortBy(e.target.value as TaskSort)}
+          className="rounded-lg border border-[var(--line)] bg-[var(--surface-strong)] px-3 py-2 text-xs text-[var(--soft-ink)]"
+        >
+          <option value="due">按截止日期</option>
+          <option value="created">按创建时间</option>
+          <option value="priority">按优先级</option>
+        </select>
+      </div>
+
+      {/* Tags filter */}
+      {allTags.length > 0 && filter !== 'trash' && (
+        <div className="flex flex-wrap items-center gap-1.5 mb-5">
+          <button
+            type="button"
+            onClick={() => setSelectedTag('all')}
+            className={`px-2.5 py-1 rounded-md text-xs transition-colors ${
+              selectedTag === 'all'
+                ? 'bg-[var(--surface-strong)] border border-[var(--line-strong)] text-[var(--ink)] font-medium'
+                : 'text-[var(--muted)] hover:text-[var(--ink)]'
+            }`}
+          >
+            全部标签
+          </button>
+          {allTags.map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              onClick={() => setSelectedTag(tag)}
+              className={`px-2.5 py-1 rounded-md text-xs transition-colors ${
+                selectedTag === tag
+                  ? 'bg-[var(--surface-strong)] border border-[var(--line-strong)] text-[var(--ink)] font-medium'
+                  : 'text-[var(--muted)] hover:text-[var(--ink)]'
+              }`}
+            >
+              # {tag}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Task List */}
+      <div className="space-y-3">
+        {filtered.length === 0 ? (
+          <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface-strong)] py-14 px-6 text-center">
+            <h3 className="font-serif-display text-base font-bold text-[var(--ink)] mb-1.5">
+              {filter === 'trash' ? '回收站是空的' : '没有符合条件的任务'}
+            </h3>
+            <p className="text-xs text-[var(--muted)] mb-4">
+              {filter === 'trash' ? '删除的任务会先暂存在这里，支持随时恢复' : '新建一个任务，或调整筛选条件'}
+            </p>
+            {filter !== 'trash' && (
+              <button
+                type="button"
+                onClick={() => setEditingTask({})}
+                className="px-4 py-2 rounded-lg text-xs font-medium text-white bg-[var(--accent)] hover:opacity-90"
+              >
+                创建第一条任务
+              </button>
+            )}
+          </div>
+        ) : (
+          filtered.map((task) => {
+            const overdue = isOverdue(task);
+            const prog = taskProgress(task);
+            const isTrash = filter === 'trash';
+
+            return (
+              <article
+                key={task.id}
+                className={`group rounded-2xl border bg-[var(--surface-strong)] p-4 transition-colors ${
+                  overdue && !isTrash ? 'border-[var(--danger)]/45' : 'border-[var(--line)]'
+                }`}
+              >
+                <div className="flex items-start gap-3">
+                  {!isTrash && (
+                    <button
+                      type="button"
+                      aria-label={task.done ? '标记未完成' : '标记完成'}
+                      onClick={() => toggleTask(task.id)}
+                      className={`mt-0.5 w-5 h-5 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
+                        task.done
+                          ? 'bg-[var(--accent-secondary)] border-[var(--accent-secondary)] text-white'
+                          : 'border-[var(--line-strong)] hover:border-[var(--accent)]'
+                      }`}
+                    >
+                      {task.done && <Check className="w-3 h-3" />}
+                    </button>
+                  )}
+
+                  <div className="flex-1 min-w-0">
+                    <div
+                      className={`text-sm font-medium break-words ${
+                        task.done ? 'line-through text-[var(--muted)]' : 'text-[var(--ink)]'
+                      }`}
+                    >
+                      {task.title}
+                    </div>
+
+                    {/* Clean unboxed metadata separated by typographic dots */}
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1.5 text-xs text-[var(--muted)]">
+                      <span
+                        className={`inline-flex items-center gap-1 tabular-nums ${
+                          overdue ? 'text-[var(--danger)] font-medium' : ''
+                        }`}
+                      >
+                        <Clock className="w-3 h-3" />
+                        {dueLabel(task)}
+                        {overdue ? ' · 已逾期' : ''}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span
+                        className={
+                          task.priority === 'high'
+                            ? 'text-[var(--danger)]'
+                            : task.priority === 'low'
+                              ? 'text-[var(--accent-secondary)]'
+                              : ''
+                        }
+                      >
+                        {PRIORITY_NAMES[task.priority]}
+                      </span>
+                      {task.repeat !== 'none' && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {{ daily: '每天', weekly: '每周', monthly: '每月' }[task.repeat]}重复
+                          </span>
+                        </>
+                      )}
+                      {(task.tags || []).map((tag) => (
+                        <React.Fragment key={tag}>
+                          <span aria-hidden="true">·</span>
+                          <span>#{tag}</span>
+                        </React.Fragment>
+                      ))}
+                    </div>
+
+                    {task.note && (
+                      <p className="text-xs text-[var(--soft-ink)] mt-2 whitespace-pre-wrap leading-relaxed">
+                        {task.note}
+                      </p>
+                    )}
+
+                    {!isTrash && task.subtasks.length > 0 && (
+                      <div className="mt-3 space-y-1.5 pl-1">
+                        {task.subtasks.map((sub) => (
+                          <button
+                            key={sub.id}
+                            type="button"
+                            onClick={() => toggleSubtask(task.id, sub.id)}
+                            className="flex items-center gap-2 text-xs text-left text-[var(--soft-ink)] hover:text-[var(--ink)]"
+                          >
+                            <span
+                              className={`w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 ${
+                                sub.done
+                                  ? 'bg-[var(--accent-secondary)] border-[var(--accent-secondary)] text-white'
+                                  : 'border-[var(--line-strong)]'
+                              }`}
+                            >
+                              {sub.done && <Check className="w-2.5 h-2.5" />}
+                            </span>
+                            <span className={sub.done ? 'line-through text-[var(--muted)]' : ''}>
+                              {sub.title}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {!isTrash && (
+                      <div className="flex items-center gap-3 mt-3">
+                        <div className="flex-1 h-1 rounded-full bg-[var(--surface-subtle)] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[var(--accent)] transition-all duration-300"
+                            style={{ width: `${prog}%` }}
+                          />
+                        </div>
+                        <span className="font-mono-num text-[11px] text-[var(--muted)] w-8 text-right">
+                          {prog}%
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    {isTrash ? (
+                      <>
+                        <button
+                          type="button"
+                          title="恢复"
+                          onClick={() => restoreTask(task.id)}
+                          className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-[var(--muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)]"
+                        >
+                          <RotateCcw className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          title="彻底删除"
+                          onClick={() => {
+                            if (window.confirm('彻底删除后无法恢复，确定继续吗？')) {
+                              deleteTaskForever(task.id);
+                            }
+                          }}
+                          className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-[var(--danger)] hover:bg-[var(--surface-subtle)]"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          title="编辑"
+                          onClick={() => setEditingTask(task)}
+                          className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-[var(--muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)]"
+                        >
+                          <Edit3 className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          title="移入回收站"
+                          onClick={() => softDeleteTask(task.id)}
+                          className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-[var(--muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--danger)]"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </article>
+            );
+          })
+        )}
+      </div>
+
+      {editingTask && (
+        <TaskModal
+          initial={editingTask}
+          onSave={saveTask}
+          onClose={() => setEditingTask(null)}
+        />
+      )}
+    </div>
+  );
+};
