@@ -1429,20 +1429,36 @@ async function startServer() {
     res.status(404).json({ error: 'API endpoint not found' });
   });
 
-  // When running as a dedicated standalone Liubai service (APP_MODE=liubai), route / directly to /liubai
-  if (APP_MODE === 'liubai') {
-    app.get('/', (_req, res) => {
-      res.redirect(302, '/liubai');
-    });
-  }
-
   // ========== FRONTEND SERVING (DEV VITE MIDDLEWARE / PROD DIST) ==========
 
   const serveStaticDist = () => {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    const indexPath = path.join(distDir, 'index.html');
+
+    const sendAppHtml = async (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      if (APP_MODE === 'liubai') {
+        try {
+          const html = await fs.readFile(indexPath, 'utf8');
+          res
+            .type('text/html')
+            .send(html.replace('<head>', '<head><script>window.__APP_MODE__="liubai";</script>'));
+          return;
+        } catch {
+          // fall through to sendFile
+        }
+      }
+      res.sendFile(indexPath);
+    };
+
+    if (APP_MODE === 'liubai') {
+      app.get('/', (req, res) => {
+        void sendAppHtml(req, res);
+      });
+    }
+    app.use(express.static(distDir, { index: APP_MODE === 'liubai' ? false : 'index.html' }));
+    app.get('*', (req, res) => {
+      void sendAppHtml(req, res);
     });
   };
 

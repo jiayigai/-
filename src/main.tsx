@@ -5,7 +5,10 @@ import './index.css';
 
 const isLiubaiRoute =
   typeof window !== 'undefined' &&
-  (window.location.pathname === '/liubai' || window.location.pathname.startsWith('/liubai/'));
+  ((window as unknown as { __APP_MODE__?: string }).__APP_MODE__ === 'liubai' ||
+    window.location.pathname === '/liubai' ||
+    window.location.pathname.startsWith('/liubai/') ||
+    new URLSearchParams(window.location.search).get('app') === 'liubai');
 
 if (isLiubaiRoute && typeof document !== 'undefined') {
   document.title = '留白 · 反消费主义与资产定力';
