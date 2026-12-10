@@ -7,7 +7,6 @@ import {
   Cloud,
   CloudOff,
   Compass,
-  FileText,
   Flame,
   Hourglass,
   Layers,
@@ -19,6 +18,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Sun,
+  Sunrise,
   Trash2,
   X,
 } from 'lucide-react';
@@ -26,6 +26,7 @@ import { ErrorBoundary } from '../components/ErrorBoundary';
 import {
   AddCoolingModal,
   AddEmotionModal,
+  AddExperienceModal,
   AddGrowthModal,
   AddLongTermModal,
   AddOtherInvestmentModal,
@@ -37,6 +38,7 @@ import {
 import type {
   CoolingItem,
   EmotionReviewStatus,
+  ExperienceStatus,
   LongTermItem,
   SelfGrowthStatus,
 } from '../types/liubai';
@@ -57,7 +59,7 @@ import { today, uid } from '../utils/defaults';
 import { LiubaiProvider, useLiubai } from './LiubaiContext';
 import { LiubaiSyncModal } from './LiubaiSyncModal';
 
-type LiubaiTab = 'overview' | 'pool' | 'longterm' | 'emotion' | 'growth' | 'cooling';
+type LiubaiTab = 'overview' | 'pool' | 'longterm' | 'emotion' | 'growth' | 'experience' | 'cooling';
 
 const NAV_ITEMS: Array<{ id: LiubaiTab; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'overview', label: '资产总览', shortLabel: '总览', icon: Compass },
@@ -65,6 +67,7 @@ const NAV_ITEMS: Array<{ id: LiubaiTab; label: string; shortLabel: string; icon:
   { id: 'longterm', label: '长期主义', shortLabel: '长期', icon: Package },
   { id: 'emotion', label: '情绪消费', shortLabel: '情绪', icon: Flame },
   { id: 'growth', label: '自我提升', shortLabel: '提升', icon: BookOpen },
+  { id: 'experience', label: '人生体验', shortLabel: '体验', icon: Sunrise },
   { id: 'cooling', label: '冷静箱', shortLabel: '冷静箱', icon: Hourglass },
 ];
 
@@ -257,14 +260,19 @@ const LiubaiWorkspace: React.FC = () => {
   const [retireTarget, setRetireTarget] = useState<LongTermItem | null>(null);
   const [addEmotionOpen, setAddEmotionOpen] = useState(false);
   const [addGrowthOpen, setAddGrowthOpen] = useState(false);
+  const [addExperienceOpen, setAddExperienceOpen] = useState(false);
+  const [experienceModalMode, setExperienceModalMode] = useState<ExperienceStatus>('completed');
   const [addCoolingOpen, setAddCoolingOpen] = useState(false);
   const [addOtherInvOpen, setAddOtherInvOpen] = useState(false);
   const [editEtfPlanOpen, setEditEtfPlanOpen] = useState(false);
 
   // Module sub-states
   const [longTermFilter, setLongTermFilter] = useState<'active' | 'retired'>('active');
+  const [experienceFilter, setExperienceFilter] = useState<ExperienceStatus>('completed');
   const [editingBudget, setEditingBudget] = useState(false);
   const [budgetDraft, setBudgetDraft] = useState(String(liubai.settings.emotionBudgetPerCycle));
+  const [editingExpBudget, setEditingExpBudget] = useState(false);
+  const [expBudgetDraft, setExpBudgetDraft] = useState(String(liubai.settings.experienceBudgetPerCycle));
   const [editingPaydayDay, setEditingPaydayDay] = useState(false);
   const [paydayDayDraft, setPaydayDayDraft] = useState(String(liubai.settings.paydayDayOfMonth));
 
@@ -393,6 +401,25 @@ const LiubaiWorkspace: React.FC = () => {
           ],
         };
       }
+      if (item.targetPart === 'experience') {
+        return {
+          ...prev,
+          coolingItems: nextCooling,
+          lifeExperiences: [
+            {
+              id: `exp_${uid()}`,
+              title: item.name,
+              category: '旅行探索',
+              amount: item.price,
+              date: todayStr,
+              status: 'completed',
+              rating: 5,
+              ...(item.reason ? { memoryDividend: item.reason } : {}),
+            },
+            ...prev.lifeExperiences,
+          ],
+        };
+      }
       return {
         ...prev,
         coolingItems: nextCooling,
@@ -414,10 +441,32 @@ const LiubaiWorkspace: React.FC = () => {
       toast(`克制成功！为未来留白 ${formatCurrency(item.price)}`);
     } else {
       const targetLabel =
-        item.targetPart === 'longterm' ? '长期主义' : item.targetPart === 'growth' ? '自我提升' : '情绪消费';
+        item.targetPart === 'longterm'
+          ? '长期主义'
+          : item.targetPart === 'growth'
+            ? '自我提升'
+            : item.targetPart === 'experience'
+              ? '人生体验'
+              : '情绪消费';
       toast(`已记入「${targetLabel}」账本`);
     }
   };
+
+  const completedExperiences = useMemo(
+    () => liubai.lifeExperiences.filter((e) => e.status === 'completed'),
+    [liubai.lifeExperiences],
+  );
+  const wishlistExperiences = useMemo(
+    () => liubai.lifeExperiences.filter((e) => e.status === 'wishlist'),
+    [liubai.lifeExperiences],
+  );
+  const totalExperienceInvested = useMemo(
+    () => completedExperiences.reduce((sum, e) => sum + e.amount, 0),
+    [completedExperiences],
+  );
+  const experienceBudget = Math.max(1, liubai.settings.experienceBudgetPerCycle || 1000);
+  const experienceRatio = cycleSpend.experienceTotal / experienceBudget;
+  const experienceRemaining = Math.max(0, experienceBudget - cycleSpend.experienceTotal);
 
   const syncLabel =
     syncStatus === 'connected'
@@ -772,13 +821,13 @@ const LiubaiWorkspace: React.FC = () => {
                 </section>
               </div>
 
-              {/* Current Cycle 3-Part Spending Summary */}
+              {/* Current Cycle 4-Part Active Spending Summary */}
               <section className="rounded-2xl border border-[var(--line)] bg-[var(--surface-strong)] p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-semibold text-[var(--ink)]">本发薪周期主动消费（Part 1 ~ 3）</h3>
+                    <h3 className="text-sm font-semibold text-[var(--ink)]">本发薪周期主动支出（Part 1 ~ 4）</h3>
                     <p className="text-xs text-[var(--muted)] mt-0.5">
-                      只记值得审视的三类支出；日常吃饭/交通等刚需在发薪日一键反推，告别繁琐记账
+                      只记值得审视的四类支出；日常吃饭/交通等刚需在发薪日一键反推，告别繁琐记账
                     </p>
                   </div>
                   <div className="text-right font-mono-num">
@@ -787,21 +836,21 @@ const LiubaiWorkspace: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <button
                     type="button"
                     onClick={() => setTab('longterm')}
                     className="text-left p-4 rounded-xl border border-[var(--line)] bg-[var(--surface)] hover:border-[var(--accent)]/40 transition-colors"
                   >
                     <div className="flex items-center justify-between text-xs text-[var(--muted)]">
-                      <span>Part 1 · 长期主义新增</span>
+                      <span>Part 1 · 长期主义</span>
                       <span>{activeLongTermItems.length} 件服役</span>
                     </div>
                     <div className="text-lg font-bold font-mono-num text-[var(--ink)] mt-1.5">
                       {formatCurrency(cycleSpend.longTermNew)}
                     </div>
                     <div className="text-[11px] text-[var(--muted)] mt-1 font-mono-num">
-                      当前全量日均成本 {formatCurrency(activeDailySum, 2)}/天
+                      日均持有 {formatCurrency(activeDailySum, 2)}/天
                     </div>
                   </button>
 
@@ -813,7 +862,7 @@ const LiubaiWorkspace: React.FC = () => {
                     <div className="flex items-center justify-between text-xs text-[var(--muted)]">
                       <span>Part 2 · 情绪消费</span>
                       <span className={emotionOver ? 'text-[var(--danger)] font-medium' : ''}>
-                        额度 {formatCurrency(emotionBudget)}
+                        限额 {formatCurrency(emotionBudget)}
                       </span>
                     </div>
                     <div className="text-lg font-bold font-mono-num text-[var(--ink)] mt-1.5">
@@ -834,13 +883,33 @@ const LiubaiWorkspace: React.FC = () => {
                   >
                     <div className="flex items-center justify-between text-xs text-[var(--muted)]">
                       <span>Part 3 · 自我提升</span>
-                      <span>{liubai.selfGrowthItems.filter((g) => g.status === 'completed').length} 项已消化</span>
+                      <span>{liubai.selfGrowthItems.filter((g) => g.status === 'completed').length} 项完成</span>
                     </div>
                     <div className="text-lg font-bold font-mono-num text-[var(--ink)] mt-1.5">
                       {formatCurrency(cycleSpend.growthTotal)}
                     </div>
                     <div className="text-[11px] text-[var(--muted)] mt-1">
                       {dustyGrowthItems.length > 0 ? `${dustyGrowthItems.length} 项超 30 天吃灰` : '消化节奏良好'}
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setTab('experience')}
+                    className="text-left p-4 rounded-xl border border-[var(--line)] bg-[var(--surface)] hover:border-[var(--accent)]/40 transition-colors"
+                  >
+                    <div className="flex items-center justify-between text-xs text-[var(--muted)]">
+                      <span>Part 4 · 人生体验</span>
+                      <span className="text-[var(--accent-deep)]">基金 {formatCurrency(experienceBudget)}</span>
+                    </div>
+                    <div className="text-lg font-bold font-mono-num text-[var(--ink)] mt-1.5">
+                      {formatCurrency(cycleSpend.experienceTotal)}
+                    </div>
+                    <div className="mt-2 h-1.5 rounded-full bg-[var(--surface-subtle)] overflow-hidden">
+                      <div
+                        className="h-full bg-[var(--accent)]"
+                        style={{ width: `${Math.min(100, experienceRatio * 100)}%` }}
+                      />
                     </div>
                   </button>
                 </div>
@@ -1592,6 +1661,277 @@ const LiubaiWorkspace: React.FC = () => {
             </>
           )}
 
+          {/* ================= LIFE EXPERIENCE TAB ================= */}
+          {tab === 'experience' && (
+            <>
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                <div>
+                  <p className="text-xs text-[var(--accent-deep)] font-medium tracking-wide">
+                    Life is about experience
+                  </p>
+                  <h2 className="font-serif-display text-2xl font-bold text-[var(--ink)] mt-0.5">
+                    人生体验 · 记忆复利
+                  </h2>
+                  <p className="text-xs text-[var(--muted)] mt-1 max-w-2xl leading-relaxed">
+                    好的经历也会在时间里复利。除了资产配置之外，这是对生命本身的投资——每个月专款拿一部分留给自己，去见世界、见人群、见自己。
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExperienceModalMode('wishlist');
+                      setAddExperienceOpen(true);
+                    }}
+                    className="px-3 py-2 rounded-xl border border-[var(--line-strong)] bg-[var(--surface-strong)] text-xs font-medium text-[var(--ink)] hover:bg-[var(--surface-subtle)] whitespace-nowrap"
+                  >
+                    + 记入心愿单
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExperienceModalMode('completed');
+                      setAddExperienceOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--accent)] text-white text-xs font-medium hover:opacity-90 whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    记录一段体验
+                  </button>
+                </div>
+              </div>
+
+              {/* Monthly Self-Investment Experience Fund */}
+              <section className="rounded-2xl border border-[var(--line)] bg-[var(--surface-strong)] p-5 sm:p-6 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+                  <div>
+                    <div className="text-xs text-[var(--muted)]">
+                      本周期留给自己的体验基金（{cycleSpend.cycle.label}）
+                    </div>
+                    <div className="text-2xl sm:text-3xl font-bold font-mono-num text-[var(--ink)] mt-1">
+                      {formatCurrency(cycleSpend.experienceTotal)}
+                      <span className="text-sm font-normal text-[var(--muted)]">
+                        {' '}
+                        / {formatCurrency(experienceBudget)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-6">
+                    <div className="text-right font-mono-num">
+                      <div className="text-[11px] text-[var(--muted)] font-sans">累计人生体验投资</div>
+                      <div className="text-base font-bold text-[var(--accent-deep)] mt-0.5">
+                        {formatCurrency(totalExperienceInvested)}
+                      </div>
+                    </div>
+                    {editingExpBudget ? (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          value={expBudgetDraft}
+                          onChange={(e) => setExpBudgetDraft(e.target.value)}
+                          className="w-24 px-2.5 py-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface)] text-xs font-mono-num"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const val = Math.max(0, Number(expBudgetDraft) || 0);
+                            updateLiubai((prev) => ({
+                              ...prev,
+                              settings: { ...prev.settings, experienceBudgetPerCycle: val },
+                            }));
+                            setEditingExpBudget(false);
+                            toast('每月人生体验基金已更新');
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-[var(--accent)] text-white text-xs"
+                        >
+                          保存
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExpBudgetDraft(String(experienceBudget));
+                          setEditingExpBudget(true);
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-[var(--line)] text-xs text-[var(--soft-ink)] hover:text-[var(--ink)] whitespace-nowrap"
+                      >
+                        调整月基金
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="h-2 rounded-full bg-[var(--surface-subtle)] overflow-hidden">
+                  <div
+                    className="h-full bg-[var(--accent)] transition-all"
+                    style={{ width: `${Math.min(100, experienceRatio * 100)}%` }}
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted)]">
+                  <span>
+                    {experienceRemaining > 0
+                      ? `本周期还有 ${formatCurrency(experienceRemaining)} 体验基金待兑现——别只顾存钱，记得好好犒赏认真生活的自己`
+                      : '本周期的自我体验基金已充分兑现，每一段好经历都会持续产生记忆复利'}
+                  </span>
+                  <span className="font-mono-num">
+                    已沉淀 {completedExperiences.length} 段记忆 · 心愿单 {wishlistExperiences.length} 项
+                  </span>
+                </div>
+              </section>
+
+              {/* Segmented Filter */}
+              <div className="flex items-center gap-2 border-b border-[var(--line)] pb-2">
+                {(
+                  [
+                    ['completed', `记忆复利库 (${completedExperiences.length})`],
+                    ['wishlist', `体验心愿单 (${wishlistExperiences.length})`],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setExperienceFilter(key)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                      experienceFilter === key
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'text-[var(--soft-ink)] hover:bg-[var(--surface-subtle)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {(experienceFilter === 'completed' ? completedExperiences : wishlistExperiences).length === 0 ? (
+                <div className="p-10 text-center rounded-2xl border border-dashed border-[var(--line)] bg-[var(--surface-strong)] space-y-2">
+                  <p className="text-sm text-[var(--soft-ink)]">
+                    {experienceFilter === 'completed'
+                      ? '记忆复利库正在等待你的第一段珍贵经历'
+                      : '体验心愿单还是空的'}
+                  </p>
+                  <p className="text-xs text-[var(--muted)]">
+                    {experienceFilter === 'completed'
+                      ? '一场音乐会、一次山海徒步、一次和挚友或父母的认真相聚，都值得被珍藏在这里'
+                      : '把未来想去的地方、想看的演出、想尝试的新体验先写下来，用每月的体验基金逐一兑现'}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {(experienceFilter === 'completed' ? completedExperiences : wishlistExperiences).map((item) => (
+                    <article
+                      key={item.id}
+                      className="p-4 sm:p-5 rounded-xl border border-[var(--line)] bg-[var(--surface-strong)] space-y-3"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <h3 className="text-base font-semibold text-[var(--ink)]">{item.title}</h3>
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--muted)] mt-1">
+                            <span>{item.category}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono-num">{item.date}</span>
+                            {item.companions && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>同行：{item.companions}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-3 shrink-0">
+                          <span className="text-base font-bold font-mono-num text-[var(--ink)]">
+                            {formatCurrency(item.amount)}
+                          </span>
+                          {item.status === 'wishlist' ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                updateLiubai((prev) => ({
+                                  ...prev,
+                                  lifeExperiences: prev.lifeExperiences.map((x) =>
+                                    x.id === item.id
+                                      ? { ...x, status: 'completed', date: todayStr, rating: x.rating || 5 }
+                                      : x,
+                                  ),
+                                }));
+                                toast('已兑现并存入记忆复利库');
+                              }}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--accent)] text-white text-xs font-medium hover:opacity-90 whitespace-nowrap"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              标记已体验
+                            </button>
+                          ) : (
+                            <div className="flex items-center gap-0.5">
+                              {[1, 2, 3, 4, 5].map((n) => (
+                                <button
+                                  key={n}
+                                  type="button"
+                                  onClick={() =>
+                                    updateLiubai((prev) => ({
+                                      ...prev,
+                                      lifeExperiences: prev.lifeExperiences.map((x) =>
+                                        x.id === item.id ? { ...x, rating: n } : x,
+                                      ),
+                                    }))
+                                  }
+                                  className={`px-1 py-0.5 text-xs transition-colors ${
+                                    n <= (item.rating || 0)
+                                      ? 'text-[var(--accent-sand)]'
+                                      : 'text-[var(--line-strong)] hover:text-[var(--muted)]'
+                                  }`}
+                                  title={`回味指数 ${n} 星`}
+                                >
+                                  ★
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateLiubai((prev) => ({
+                                ...prev,
+                                lifeExperiences: prev.lifeExperiences.filter((x) => x.id !== item.id),
+                              }))
+                            }
+                            className="p-1.5 rounded-lg text-[var(--muted)] hover:text-[var(--danger)]"
+                            title="删除"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <input
+                        type="text"
+                        value={item.memoryDividend || ''}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          updateLiubai((prev) => ({
+                            ...prev,
+                            lifeExperiences: prev.lifeExperiences.map((x) =>
+                              x.id === item.id ? { ...x, memoryDividend: val } : x,
+                            ),
+                          }));
+                        }}
+                        placeholder={
+                          item.status === 'completed'
+                            ? '写下这段体验留给未来的记忆复利或难忘画面...'
+                            : '写下期待理由或出发计划...'
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] text-xs text-[var(--ink)] placeholder:text-[var(--muted)] focus:outline-none focus:border-[var(--accent)]"
+                      />
+                    </article>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+
           {/* ================= COOLING BOX TAB ================= */}
           {tab === 'cooling' && (
             <>
@@ -1647,7 +1987,9 @@ const LiubaiWorkspace: React.FC = () => {
                           ? '长期主义'
                           : item.targetPart === 'growth'
                             ? '自我提升'
-                            : '情绪消费';
+                            : item.targetPart === 'experience'
+                              ? '人生体验'
+                              : '情绪消费';
                       return (
                         <div
                           key={item.id}
@@ -1783,7 +2125,9 @@ const LiubaiWorkspace: React.FC = () => {
             type="button"
             onClick={() => setMobileMenuOpen(true)}
             className={`flex flex-col items-center justify-center gap-0.5 text-[11px] ${
-              tab === 'growth' || tab === 'cooling' ? 'text-[var(--accent)] font-semibold' : 'text-[var(--muted)]'
+              tab === 'growth' || tab === 'experience' || tab === 'cooling'
+                ? 'text-[var(--accent)] font-semibold'
+                : 'text-[var(--muted)]'
             }`}
           >
             <Menu className="w-4 h-4" />
@@ -1806,6 +2150,17 @@ const LiubaiWorkspace: React.FC = () => {
               </button>
             </div>
             <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setTab('experience');
+                  setMobileMenuOpen(false);
+                }}
+                className="flex items-center gap-2 p-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] text-xs font-medium text-[var(--ink)]"
+              >
+                <Sunrise className="w-4 h-4 text-[var(--accent)]" />
+                人生体验
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -1837,18 +2192,7 @@ const LiubaiWorkspace: React.FC = () => {
                 className="flex items-center gap-2 p-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] text-xs font-medium text-[var(--ink)]"
               >
                 <Layers className="w-4 h-4 text-[var(--accent)]" />
-                多端同步与备份
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  setSyncModalOpen(true);
-                }}
-                className="flex items-center gap-2 p-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] text-xs font-medium text-[var(--ink)]"
-              >
-                <FileText className="w-4 h-4 text-[var(--accent)]" />
-                Obsidian 导出
+                多端同步与 Obsidian
               </button>
             </div>
           </div>
@@ -1862,6 +2206,12 @@ const LiubaiWorkspace: React.FC = () => {
       <RetireLongTermModal item={retireTarget} onClose={() => setRetireTarget(null)} onSave={updateLiubai} />
       <AddEmotionModal open={addEmotionOpen} onClose={() => setAddEmotionOpen(false)} onSave={updateLiubai} />
       <AddGrowthModal open={addGrowthOpen} onClose={() => setAddGrowthOpen(false)} onSave={updateLiubai} />
+      <AddExperienceModal
+        open={addExperienceOpen}
+        onClose={() => setAddExperienceOpen(false)}
+        defaultStatus={experienceModalMode}
+        onSave={updateLiubai}
+      />
       <AddCoolingModal open={addCoolingOpen} onClose={() => setAddCoolingOpen(false)} onSave={updateLiubai} />
       <AddOtherInvestmentModal open={addOtherInvOpen} onClose={() => setAddOtherInvOpen(false)} onSave={updateLiubai} />
       <EditEtfPlanModal open={editEtfPlanOpen} onClose={() => setEditEtfPlanOpen(false)} liubai={liubai} onSave={updateLiubai} />

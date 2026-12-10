@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import type { LiubaiState } from '../types/liubai';
 import {
   buildLiubaiObsidianMarkdown,
+  buildObsidianMasterNoteMarkdown,
   createInitialLiubaiState,
   isLiubaiBackupObject,
   mergeLiubaiStates,
@@ -50,6 +51,7 @@ interface LiubaiContextValue {
   importLiubaiJson: (raw: unknown) => boolean;
   resetLiubai: () => void;
   downloadMarkdown: () => void;
+  downloadMasterNote: () => void;
   exportJson: () => void;
 
   // Standalone server sync
@@ -529,7 +531,19 @@ export const LiubaiProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     a.download = `00-留白与资产定力.md`;
     a.click();
     URL.revokeObjectURL(url);
-    toast('已下载 Obsidian Markdown 笔记');
+    toast('已下载留白 Obsidian 笔记');
+  }, [toast]);
+
+  const downloadMasterNote = useCallback(() => {
+    const md = buildObsidianMasterNoteMarkdown(latestStateRef.current);
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `00-人生总纲领.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast('已下载 Obsidian 四大纲领主页');
   }, [toast]);
 
   const exportJson = useCallback(() => {
@@ -555,6 +569,7 @@ export const LiubaiProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         importLiubaiJson,
         resetLiubai,
         downloadMarkdown,
+        downloadMasterNote,
         exportJson,
         syncStatus,
         syncError,

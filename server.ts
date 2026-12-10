@@ -654,6 +654,7 @@ async function resolveObsidianVaultRoot(): Promise<{ rootDir: string; usingFallb
 async function writeLiubaiObsidianNote(state: Record<string, unknown>): Promise<{
   syncedAt: string;
   file: string;
+  files: string[];
   usingFallbackDir: boolean;
 }> {
   const dateStr = getBeijingDateStr();
@@ -664,6 +665,7 @@ async function writeLiubaiObsidianNote(state: Record<string, unknown>): Promise<
   const longTermItems = Array.isArray(state.longTermItems) ? state.longTermItems.filter(isPlainObject) : [];
   const emotionalExpenses = Array.isArray(state.emotionalExpenses) ? state.emotionalExpenses.filter(isPlainObject) : [];
   const selfGrowthItems = Array.isArray(state.selfGrowthItems) ? state.selfGrowthItems.filter(isPlainObject) : [];
+  const lifeExperiences = Array.isArray(state.lifeExperiences) ? state.lifeExperiences.filter(isPlainObject) : [];
   const coolingItems = Array.isArray(state.coolingItems) ? state.coolingItems.filter(isPlainObject) : [];
   const settings = isPlainObject(state.settings) ? state.settings : {};
 
@@ -673,16 +675,24 @@ async function writeLiubaiObsidianNote(state: Record<string, unknown>): Promise<
   const otherMv = otherInv.reduce((s, o) => s + (Number(o.marketValue) || 0), 0);
   const totalPool = liquidCash + etfMv + otherMv;
   const etfTarget = Math.max(1, Number(settings.etfTotalTarget) || 200000);
+  const expBudget = Math.max(0, Number(settings.experienceBudgetPerCycle) || 1000);
   const coolingSaved = coolingItems
     .filter((c) => c.status === 'saved')
     .reduce((s, c) => s + (Number(c.price) || 0), 0);
   const coolingActiveCount = coolingItems.filter((c) => c.status === 'cooling').length;
+  const completedExp = lifeExperiences.filter((e) => e.status === 'completed');
+  const wishlistExp = lifeExperiences.filter((e) => e.status === 'wishlist');
+  const totalExpInvested = completedExp.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  const completedGrowthCount = selfGrowthItems.filter((x) => x.status === 'completed').length;
+  const activeGrowthCount = selfGrowthItems.filter(
+    (x) => x.status === 'not_started' || x.status === 'in_progress',
+  ).length;
 
   const md = [
     '---',
     'title: 留白与资产定力',
     `updated: ${new Date().toISOString()}`,
-    'tags: [留白, 反消费主义, ETF资产池]',
+    'tags: [留白, 反消费主义, ETF资产池, 人生体验]',
     '---',
     '',
     '# 留白 · 反消费主义与资产定力',
@@ -711,23 +721,121 @@ async function writeLiubaiObsidianNote(state: Record<string, unknown>): Promise<
     `- **冷静箱累计省下**：${fmtMoney(coolingSaved)}（冷静中 ${coolingActiveCount} 件）`,
     `- **服役中长期物品**：${longTermItems.filter((x) => x.status !== 'retired').length} 件`,
     `- **待回访情绪消费**：${emotionalExpenses.filter((x) => x.review === 'pending').length} 笔`,
-    `- **未开始/进行中自我提升**：${selfGrowthItems.filter((x) => x.status === 'not_started' || x.status === 'in_progress').length} 项`,
+    `- **未开始/进行中自我提升**：${activeGrowthCount} 项（已完成 ${completedGrowthCount} 项）`,
+    '',
+    '## 四、人生体验 · 记忆复利（Life is about experience）',
+    `- **每月体验基金**：${fmtMoney(expBudget)}`,
+    `- **累计人生体验投资**：${fmtMoney(totalExpInvested)}（已沉淀 ${completedExp.length} 段记忆，心愿单 ${wishlistExp.length} 项）`,
+    ...(completedExp.length > 0
+      ? [
+          '',
+          ...completedExp.slice(0, 6).map((e) => {
+            const note = typeof e.memoryDividend === 'string' && e.memoryDividend.trim() ? `：${e.memoryDividend.trim()}` : '';
+            return `- **${String(e.date || dateStr)} · ${String(e.title || '')}**（${String(e.category || '')} · ${fmtMoney(Number(e.amount) || 0)}）${note}`;
+          }),
+        ]
+      : []),
     '',
   ].join('\n');
 
-  const relPath = path.join('留白', '00-留白与资产定力.md');
-  const resolved = path.resolve(vault.rootDir, relPath);
-  if (!resolved.startsWith(vault.rootDir + path.sep)) {
+  const autoSyncBlock = [
+    '<!-- AUTO_SYNC_START -->',
+    `## 实时联动快照（${dateStr}）`,
+    `- **资产底气**：总资金池 ${fmtMoney(totalPool)} ｜ 核心 ETF 进度 ${fmtPct(etfMv / etfTarget)} ｜ 冷静箱累计省下 ${fmtMoney(coolingSaved)}`,
+    `- **自我提升**：已完成 ${completedGrowthCount} 项 ｜ 待消化 ${activeGrowthCount} 项`,
+    `- **人生体验**：每月体验基金 ${fmtMoney(expBudget)} ｜ 累计投资 ${fmtMoney(totalExpInvested)}（${completedExp.length} 段记忆复利 · 心愿单 ${wishlistExp.length} 项）`,
+    ...(completedExp.length > 0
+      ? [
+          '',
+          '### 最近沉淀的人生体验',
+          ...completedExp.slice(0, 5).map((e) => {
+            const note = typeof e.memoryDividend === 'string' && e.memoryDividend.trim() ? ` — ${e.memoryDividend.trim()}` : '';
+            return `- ${String(e.date || dateStr)} **${String(e.title || '')}**（${String(e.category || '')} · ${fmtMoney(Number(e.amount) || 0)}）${note}`;
+          }),
+        ]
+      : []),
+    '<!-- AUTO_SYNC_END -->',
+  ].join('\n');
+
+  const defaultMasterMd = [
+    '---',
+    'title: 人生总纲领',
+    `updated: ${new Date().toISOString()}`,
+    'tags: [总纲领, 身体健康, 良好习惯, 自我提升, 人生体验]',
+    '---',
+    '',
+    '# 人生总纲领',
+    '',
+    '> 身体健康 · 良好习惯 · 自我提升 · 人生体验',
+    '> *Life is about experience — 好的经历与好资产一样，都会在时间里复利。*',
+    '',
+    '## 一、身体健康（底盘）',
+    '- 核心关注：规律作息、每周运动频次、饮食克制、年度体检',
+    '- 关联笔记：[[01-身体健康/运动与体能记录]] · [[01-身体健康/体检与睡眠观察]]',
+    '',
+    '## 二、良好习惯（日常复利）',
+    '- 执行入口：拾光工作台（每日微习惯打卡、四象限推进、晚间复盘）',
+    '- 关联笔记：[[02-良好习惯/习惯系统与复盘]]',
+    '',
+    '## 三、自我提升（认知与能力复利）',
+    '- 核心原则：拒绝“囤课焦虑”，重视消化率与输出沉淀',
+    '- 关联笔记：[[03-自我提升/阅读与输入输出]] · [[留白/00-留白与资产定力]]',
+    '',
+    '## 四、人生体验（记忆复利）',
+    '- 核心原则：每月专款留一部分给自己，把钱花在真正带来长期回味的人生经历上',
+    '- 关联笔记：[[04-人生体验/记忆复利清单]] · [[留白/00-留白与资产定力]]',
+    '',
+    autoSyncBlock,
+    '',
+    '## 个人随笔与季度回顾',
+    '- （此区域不会被自动同步覆盖，可自由在 Obsidian 中书写复盘）',
+    '',
+  ].join('\n');
+
+  const writeVaultFileAtomic = async (relPath: string, content: string) => {
+    const resolved = path.resolve(vault.rootDir, relPath);
+    if (!resolved.startsWith(vault.rootDir + path.sep)) {
+      throw new Error('Blocked path outside Obsidian vault');
+    }
+    await fs.mkdir(path.dirname(resolved), { recursive: true });
+    const tmpPath = `${resolved}.${crypto.randomBytes(5).toString('hex')}.tmp`;
+    await fs.writeFile(tmpPath, content, 'utf8');
+    await fs.rename(tmpPath, resolved);
+  };
+
+  const liubaiRel = path.join('留白', '00-留白与资产定力.md');
+  const masterRel = '00-人生总纲领.md';
+
+  await writeVaultFileAtomic(liubaiRel, md);
+
+  // Non-destructively update 00-人生总纲领.md (preserve user prose outside AUTO_SYNC markers)
+  const masterResolved = path.resolve(vault.rootDir, masterRel);
+  if (!masterResolved.startsWith(vault.rootDir + path.sep)) {
     throw new Error('Blocked path outside Obsidian vault');
   }
-  await fs.mkdir(path.dirname(resolved), { recursive: true });
-  const tmpPath = `${resolved}.${crypto.randomBytes(5).toString('hex')}.tmp`;
-  await fs.writeFile(tmpPath, md, 'utf8');
-  await fs.rename(tmpPath, resolved);
+  let nextMaster = defaultMasterMd;
+  try {
+    const existing = await fs.readFile(masterResolved, 'utf8');
+    const startIdx = existing.indexOf('<!-- AUTO_SYNC_START -->');
+    const endIdx = existing.indexOf('<!-- AUTO_SYNC_END -->');
+    if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
+      nextMaster =
+        existing.slice(0, startIdx) +
+        autoSyncBlock +
+        existing.slice(endIdx + '<!-- AUTO_SYNC_END -->'.length);
+    } else {
+      nextMaster = `${existing.trimEnd()}\n\n${autoSyncBlock}\n`;
+    }
+  } catch {
+    // Master file does not exist yet -> create with default 4-pillar template
+  }
+  await writeVaultFileAtomic(masterRel, nextMaster);
 
+  const files = [masterRel, liubaiRel.split(path.sep).join('/')];
   return {
     syncedAt: new Date().toISOString(),
-    file: relPath.split(path.sep).join('/'),
+    file: files.join(' & '),
+    files,
     usingFallbackDir: vault.usingFallbackDir,
   };
 }

@@ -6,6 +6,8 @@ import type {
   EmotionalExpense,
   EtfCategory,
   EtfHolding,
+  ExperienceStatus,
+  LifeExperienceItem,
   LiubaiState,
   LongTermItem,
   OtherInvestment,
@@ -19,6 +21,7 @@ import { today, uid } from './defaults';
 export const LIUBAI_LONGTERM_CATEGORIES = ['电子数码', '家居办公', '服饰鞋包', '运动户外', '生活器具'];
 export const LIUBAI_EMOTION_TRIGGERS = ['犒劳自己', '压力解压', '颜值种草', '无聊刷手机', '社交聚会', '其他'];
 export const LIUBAI_GROWTH_CATEGORIES = ['书籍', '课程', '订阅工具', '体检/健身', '技能考试'];
+export const LIUBAI_EXPERIENCE_CATEGORIES = ['旅行探索', '演出艺术', '户外自然', '美食风物', '亲友相聚', '独处放空'];
 
 export function formatCurrency(amount: number, decimals = 0): string {
   const num = Number.isFinite(amount) ? amount : 0;
@@ -255,6 +258,9 @@ export function calcCycleSpending(state: LiubaiState, refDate = today()) {
   const growthTotal = state.selfGrowthItems
     .filter((it) => isDateInRange(it.purchaseDate, cycle.startDate, cycle.endDate))
     .reduce((s, it) => s + it.amount, 0);
+  const experienceTotal = state.lifeExperiences
+    .filter((it) => it.status === 'completed' && isDateInRange(it.date, cycle.startDate, cycle.endDate))
+    .reduce((s, it) => s + it.amount, 0);
   const resaleIncome = state.longTermItems
     .filter(
       (it) =>
@@ -269,7 +275,8 @@ export function calcCycleSpending(state: LiubaiState, refDate = today()) {
     longTermNew,
     emotionTotal,
     growthTotal,
-    totalLogged: longTermNew + emotionTotal + growthTotal,
+    experienceTotal,
+    totalLogged: longTermNew + emotionTotal + growthTotal + experienceTotal,
     resaleIncome,
   };
 }
@@ -296,6 +303,7 @@ export function createInitialLiubaiState(): LiubaiState {
     settings: {
       paydayDayOfMonth: 15,
       emotionBudgetPerCycle: 600,
+      experienceBudgetPerCycle: 1000,
       etfTotalTarget: 200000,
       lastSalary: 15000,
     },
@@ -308,6 +316,7 @@ export function createInitialLiubaiState(): LiubaiState {
     longTermItems: [],
     emotionalExpenses: [],
     selfGrowthItems: [],
+    lifeExperiences: [],
     coolingItems: [],
   };
 }
@@ -319,6 +328,7 @@ export function isLiubaiBackupObject(raw: unknown): raw is Partial<LiubaiState> 
     Array.isArray(obj.etfHoldings) ||
     Array.isArray(obj.longTermItems) ||
     Array.isArray(obj.emotionalExpenses) ||
+    Array.isArray(obj.lifeExperiences) ||
     Array.isArray(obj.coolingItems) ||
     Array.isArray(obj.paydayRecords)
   );
@@ -344,6 +354,7 @@ export function normalizeLiubaiState(raw: unknown): LiubaiState {
       ? { customPaydayOverride: rawSettings.customPaydayOverride }
       : {}),
     emotionBudgetPerCycle: Math.max(0, safeNum(rawSettings.emotionBudgetPerCycle, 600)),
+    experienceBudgetPerCycle: Math.max(0, safeNum(rawSettings.experienceBudgetPerCycle, 1000)),
     etfTotalTarget: Math.max(1000, safeNum(rawSettings.etfTotalTarget, 200000)),
     lastSalary: Math.max(0, safeNum(rawSettings.lastSalary, 15000)),
   };
@@ -470,7 +481,26 @@ export function normalizeLiubaiState(raw: unknown): LiubaiState {
         }))
     : [];
 
-  const validTargets: CoolingTargetPart[] = ['longterm', 'emotion', 'growth'];
+  const validExpStatus: ExperienceStatus[] = ['wishlist', 'completed'];
+  const lifeExperiences: LifeExperienceItem[] = Array.isArray(src.lifeExperiences)
+    ? src.lifeExperiences
+        .filter((it: unknown) => Boolean(it && typeof it === 'object'))
+        .map((it: any) => ({
+          id: String(it.id || `exp_${uid()}`),
+          title: String(it.title || '人生体验').slice(0, 80),
+          category: String(it.category || '旅行探索').slice(0, 30),
+          amount: Math.max(0, safeNum(it.amount, 0)),
+          date: safeDate(it.date),
+          status: validExpStatus.includes(it.status) ? it.status : 'completed',
+          ...(it.companions ? { companions: String(it.companions).slice(0, 60) } : {}),
+          ...(it.memoryDividend ? { memoryDividend: String(it.memoryDividend).slice(0, 300) } : {}),
+          ...(it.rating !== undefined
+            ? { rating: Math.min(5, Math.max(1, Math.round(safeNum(it.rating, 5)))) }
+            : {}),
+        }))
+    : [];
+
+  const validTargets: CoolingTargetPart[] = ['longterm', 'emotion', 'growth', 'experience'];
   const validCoolStatus: CoolingStatus[] = ['cooling', 'saved', 'bought'];
   const coolingItems: CoolingItem[] = Array.isArray(src.coolingItems)
     ? src.coolingItems
@@ -499,6 +529,7 @@ export function normalizeLiubaiState(raw: unknown): LiubaiState {
     longTermItems,
     emotionalExpenses,
     selfGrowthItems,
+    lifeExperiences,
     coolingItems,
   };
 }
@@ -540,6 +571,7 @@ export function mergeLiubaiStates(current: LiubaiState, incoming: LiubaiState): 
     longTermItems: mergeById(current.longTermItems, incoming.longTermItems),
     emotionalExpenses: mergeById(current.emotionalExpenses, incoming.emotionalExpenses),
     selfGrowthItems: mergeById(current.selfGrowthItems, incoming.selfGrowthItems),
+    lifeExperiences: mergeById(current.lifeExperiences, incoming.lifeExperiences),
     coolingItems: mergeById(current.coolingItems, incoming.coolingItems),
   });
 }
@@ -557,12 +589,14 @@ export function buildLiubaiObsidianMarkdown(liubai: LiubaiState, dateStr = today
   const activeLongTerm = liubai.longTermItems.filter((x) => x.status === 'active');
   const pendingReviews = liubai.emotionalExpenses.filter((e) => needsSevenDayReview(e, dateStr));
   const dustyGrowth = liubai.selfGrowthItems.filter((g) => isDustyGrowthItem(g, dateStr));
+  const completedExp = liubai.lifeExperiences.filter((e) => e.status === 'completed');
+  const totalExpInvested = completedExp.reduce((s, e) => s + e.amount, 0);
 
   return [
     '---',
     'title: 留白与资产定力',
     `updated: ${new Date().toISOString()}`,
-    'tags: [留白, 反消费主义, ETF资产池]',
+    'tags: [留白, 反消费主义, ETF资产池, 人生体验]',
     '---',
     '',
     '# 留白 · 反消费主义与资产定力',
@@ -589,6 +623,85 @@ export function buildLiubaiObsidianMarkdown(liubai: LiubaiState, dateStr = today
     `- **服役中长期物品**：${activeLongTerm.length} 件`,
     `- **满 7 天待回访情绪消费**：${pendingReviews.length} 笔`,
     `- **超过 30 天未开始自我提升**：${dustyGrowth.length} 项`,
+    '',
+    '## 四、人生体验 · 记忆复利（Life is about experience）',
+    `- **本周期体验基金**：已兑现 ${formatCurrency(cycle.experienceTotal)} / 预算 ${formatCurrency(liubai.settings.experienceBudgetPerCycle)}`,
+    `- **累计人生体验投资**：${formatCurrency(totalExpInvested)}（共沉淀 ${completedExp.length} 段记忆复利）`,
+    ...(completedExp.length > 0
+      ? [
+          '',
+          ...completedExp.slice(0, 6).map(
+            (e) =>
+              `- **${e.date} · ${e.title}**（${e.category} · ${formatCurrency(e.amount)}）${e.memoryDividend ? `：${e.memoryDividend}` : ''}`,
+          ),
+        ]
+      : []),
+    '',
+  ].join('\n');
+}
+
+/**
+ * Generates the Obsidian Four-Pillar Master Note (00-人生总纲领.md):
+ * 身体健康 / 良好习惯 / 自我提升 / 人生体验
+ */
+export function buildObsidianMasterNoteMarkdown(liubai: LiubaiState, dateStr = today()): string {
+  const portfolio = calcPortfolioSummary(liubai);
+  const cycle = calcCycleSpending(liubai, dateStr);
+  const completedGrowth = liubai.selfGrowthItems.filter((g) => g.status === 'completed');
+  const inProgressGrowth = liubai.selfGrowthItems.filter((g) => g.status === 'in_progress');
+  const completedExp = liubai.lifeExperiences.filter((e) => e.status === 'completed');
+  const wishlistExp = liubai.lifeExperiences.filter((e) => e.status === 'wishlist');
+  const coolingSaved = liubai.coolingItems
+    .filter((c) => c.status === 'saved')
+    .reduce((sum, c) => sum + c.price, 0);
+
+  return [
+    '---',
+    'title: 人生总纲领',
+    `updated: ${new Date().toISOString()}`,
+    'tags: [总纲领, 身体健康, 良好习惯, 自我提升, 人生体验]',
+    '---',
+    '',
+    '# 人生总纲领',
+    '',
+    '> 身体健康 · 良好习惯 · 自我提升 · 人生体验',
+    '> *Life is about experience — 好的经历与好资产一样，都会在时间里复利。*',
+    '',
+    '## 一、身体健康（底盘）',
+    '- 核心关注：规律作息、每周运动频次、饮食克制、年度体检',
+    '- 关联笔记：[[01-身体健康/运动与体能记录]] · [[01-身体健康/体检与睡眠观察]]',
+    '',
+    '## 二、良好习惯（日常复利）',
+    '- 执行入口：拾光工作台（每日微习惯打卡、四象限推进、晚间复盘）',
+    '- 关联笔记：[[02-良好习惯/习惯系统与复盘]]',
+    '',
+    '## 三、自我提升（认知与能力复利）',
+    '- 核心原则：拒绝“囤课焦虑”，重视消化率与输出沉淀',
+    '- 关联笔记：[[03-自我提升/阅读与输入输出]] · [[留白/00-留白与资产定力]]',
+    '',
+    '## 四、人生体验（记忆复利）',
+    '- 核心原则：每月专款留一部分给自己，把钱花在真正带来长期回味的人生经历上',
+    '- 关联笔记：[[04-人生体验/记忆复利清单]] · [[留白/00-留白与资产定力]]',
+    '',
+    '<!-- AUTO_SYNC_START -->',
+    `## 实时联动快照（${dateStr} · 周期 ${cycle.cycle.label}）`,
+    `- **资产底气**：总资金池 ${formatCurrency(portfolio.totalCapitalPool)} ｜ 核心 ETF 进度 ${formatPercent(portfolio.etfGoalProgress, 1)} ｜ 冷静箱累计省下 ${formatCurrency(coolingSaved)}`,
+    `- **自我提升**：已完成 ${completedGrowth.length} 项 ｜ 进行中 ${inProgressGrowth.length} 项`,
+    `- **人生体验**：本周期已兑现 ${formatCurrency(cycle.experienceTotal)} / 每月体验基金 ${formatCurrency(liubai.settings.experienceBudgetPerCycle)} ｜ 累计 ${completedExp.length} 段记忆复利 ｜ 心愿单 ${wishlistExp.length} 项`,
+    ...(completedExp.length > 0
+      ? [
+          '',
+          '### 最近沉淀的人生体验',
+          ...completedExp.slice(0, 5).map(
+            (e) =>
+              `- ${e.date} **${e.title}**（${e.category} · ${formatCurrency(e.amount)}）${e.memoryDividend ? ` — ${e.memoryDividend}` : ''}`,
+          ),
+        ]
+      : []),
+    '<!-- AUTO_SYNC_END -->',
+    '',
+    '## 个人随笔与季度回顾',
+    '- （此区域不会被自动同步覆盖，可自由在 Obsidian 中书写复盘）',
     '',
   ].join('\n');
 }

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ModalShell } from './Modals';
 import type {
   CoolingTargetPart,
+  ExperienceStatus,
   LiubaiState,
   LongTermItem,
 } from '../types/liubai';
@@ -11,6 +12,7 @@ import {
   formatCurrency,
   formatPercent,
   LIUBAI_EMOTION_TRIGGERS,
+  LIUBAI_EXPERIENCE_CATEGORIES,
   LIUBAI_GROWTH_CATEGORIES,
   LIUBAI_LONGTERM_CATEGORIES,
 } from '../utils/liubai';
@@ -321,7 +323,7 @@ export const PaydayCalibrationModal: React.FC<PaydayCalibrationModalProps> = ({
             <span>−{formatCurrency(netInvestAdded)}</span>
           </div>
           <div className="flex justify-between text-[var(--soft-ink)]">
-            <span className="font-sans">− 本周期 Part 1~3 主动消费</span>
+            <span className="font-sans">− 本周期 Part 1~4 主动支出</span>
             <span>−{formatCurrency(totalLogged)}</span>
           </div>
           <div className="flex justify-between text-[var(--soft-ink)]">
@@ -895,12 +897,13 @@ export const AddCoolingModal: React.FC<AddCoolingModalProps> = ({ open, onClose,
         </div>
         <div>
           <label className="text-xs text-[var(--muted)] block mb-1.5">若最终买入，拟归入</label>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {(
               [
                 ['longterm', '长期主义'],
                 ['emotion', '情绪消费'],
                 ['growth', '自我提升'],
+                ['experience', '人生体验'],
               ] as const
             ).map(([k, label]) => (
               <button
@@ -1143,6 +1146,217 @@ export const EditEtfPlanModal: React.FC<EditEtfPlanModalProps> = ({ open, onClos
             className="px-4 py-2 rounded-lg bg-[var(--accent)] text-white text-xs font-medium hover:opacity-90"
           >
             保存目标配置
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+};
+
+interface AddExperienceModalProps {
+  open: boolean;
+  onClose: () => void;
+  defaultStatus?: ExperienceStatus;
+  onSave: (updater: (prev: LiubaiState) => LiubaiState) => void;
+}
+
+export const AddExperienceModal: React.FC<AddExperienceModalProps> = ({
+  open,
+  onClose,
+  defaultStatus = 'completed',
+  onSave,
+}) => {
+  const [title, setTitle] = useState('');
+  const [category, setCategory] = useState(LIUBAI_EXPERIENCE_CATEGORIES[0]);
+  const [amount, setAmount] = useState('');
+  const [date, setDate] = useState(today());
+  const [status, setStatus] = useState<ExperienceStatus>(defaultStatus);
+  const [companions, setCompanions] = useState('');
+  const [rating, setRating] = useState(5);
+  const [memoryDividend, setMemoryDividend] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    setStatus(defaultStatus);
+    setDate(today());
+  }, [open, defaultStatus]);
+
+  if (!open) return null;
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim()) return;
+    onSave((prev) => ({
+      ...prev,
+      lifeExperiences: [
+        {
+          id: `exp_${uid()}`,
+          title: title.trim(),
+          category,
+          amount: Math.max(0, Number(amount) || 0),
+          date,
+          status,
+          ...(companions.trim() ? { companions: companions.trim() } : {}),
+          ...(memoryDividend.trim() ? { memoryDividend: memoryDividend.trim() } : {}),
+          ...(status === 'completed' ? { rating } : {}),
+        },
+        ...prev.lifeExperiences,
+      ],
+    }));
+    setTitle('');
+    setAmount('');
+    setCompanions('');
+    setMemoryDividend('');
+    setRating(5);
+    onClose();
+  };
+
+  return (
+    <ModalShell title="记录人生体验 · Life is about experience" onClose={onClose}>
+      <form onSubmit={handleSubmit} className="space-y-3.5">
+        <p className="text-xs text-[var(--muted)]">
+          好的经历会持续产生记忆复利。把每月留给自己的预算，认真花在真正滋养生命的人与事上。
+        </p>
+
+        <div className="grid grid-cols-2 gap-2">
+          {(
+            [
+              ['completed', '已体验 · 存入记忆复利'],
+              ['wishlist', '体验心愿单 · 计划出发'],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setStatus(k)}
+              className={`py-2 rounded-lg text-xs font-medium transition-colors ${
+                status === k
+                  ? 'bg-[var(--accent)] text-white'
+                  : 'bg-[var(--surface-subtle)] text-[var(--soft-ink)] hover:text-[var(--ink)]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div>
+          <label className="text-xs text-[var(--muted)] block mb-1">体验主题</label>
+          <input
+            type="text"
+            required
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="如：周末去海边看日出 / 听一场交响乐 / 请父母吃一顿好饭"
+            className={inputCls}
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="text-xs text-[var(--muted)] block mb-1">
+              {status === 'completed' ? '投入金额 (¥)' : '预估预算 (¥)'}
+            </label>
+            <input
+              type="number"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              placeholder="0"
+              className={`${inputCls} font-mono-num`}
+            />
+          </div>
+          <div>
+            <label className="text-xs text-[var(--muted)] block mb-1">
+              {status === 'completed' ? '体验日期' : '预计日期'}
+            </label>
+            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={inputCls} />
+          </div>
+        </div>
+
+        <div>
+          <label className="text-xs text-[var(--muted)] block mb-1.5">体验维度</label>
+          <div className="flex flex-wrap gap-1.5">
+            {LIUBAI_EXPERIENCE_CATEGORIES.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCategory(cat)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                  category === cat
+                    ? 'bg-[var(--accent)] text-white'
+                    : 'bg-[var(--surface-subtle)] text-[var(--soft-ink)] hover:text-[var(--ink)]'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="text-xs text-[var(--muted)] block mb-1">同行人（可选）</label>
+            <input
+              type="text"
+              value={companions}
+              onChange={(e) => setCompanions(e.target.value)}
+              placeholder="如：独处 / 家人 / 挚友"
+              className={inputCls}
+            />
+          </div>
+          {status === 'completed' && (
+            <div>
+              <label className="text-xs text-[var(--muted)] block mb-1">回味指数</label>
+              <div className="grid grid-cols-5 gap-1">
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setRating(n)}
+                    className={`py-2 rounded-lg text-xs font-mono-num font-medium transition-colors ${
+                      n <= rating
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'bg-[var(--surface-subtle)] text-[var(--muted)]'
+                    }`}
+                  >
+                    {n}★
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div>
+          <label className="text-xs text-[var(--muted)] block mb-1">
+            {status === 'completed' ? '记忆复利 · 最值得留存的瞬间（可选）' : '为什么想拥有这段体验（可选）'}
+          </label>
+          <textarea
+            rows={2}
+            value={memoryDividend}
+            onChange={(e) => setMemoryDividend(e.target.value)}
+            placeholder={
+              status === 'completed'
+                ? '几年后再想起，依然会微笑的一个画面或感受...'
+                : '这段经历会给未来的自己留下什么？'
+            }
+            className={`${inputCls} resize-none`}
+          />
+        </div>
+
+        <div className="flex justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-lg border border-[var(--line)] text-xs font-medium text-[var(--soft-ink)]"
+          >
+            取消
+          </button>
+          <button
+            type="submit"
+            className="px-4 py-2 rounded-lg bg-[var(--accent)] text-white text-xs font-medium hover:opacity-90"
+          >
+            {status === 'completed' ? '存入记忆复利库' : '加入体验心愿单'}
           </button>
         </div>
       </form>

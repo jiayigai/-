@@ -51,6 +51,7 @@ export const LiubaiSyncModal: React.FC<LiubaiSyncModalProps> = ({ open, onClose 
     exportJson,
     importLiubaiJson,
     downloadMarkdown,
+    downloadMasterNote,
     resetLiubai,
     toast,
   } = useLiubai();
@@ -371,27 +372,38 @@ export const LiubaiSyncModal: React.FC<LiubaiSyncModalProps> = ({ open, onClose 
         <section className="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-4 space-y-3">
           <div className="flex items-center gap-2">
             <FileText className="w-4 h-4 text-[var(--accent)]" />
-            <h3 className="text-sm font-semibold text-[var(--ink)]">Obsidian 笔记与本地备份</h3>
+            <h3 className="text-sm font-semibold text-[var(--ink)]">Obsidian 总纲领与本地备份</h3>
           </div>
+          <p className="text-xs text-[var(--muted)] leading-relaxed">
+            一键写入服务器 Obsidian 库时，将同步更新 <code className="font-mono-num">00-人生总纲领.md</code>（身体健康 · 良好习惯 · 自我提升 · 人生体验）与 <code className="font-mono-num">留白/00-留白与资产定力.md</code>，不会覆盖你在总纲领里手写的随笔。
+          </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {isConnected && (
               <button
                 type="button"
                 disabled={busy}
                 onClick={handleObsidianSync}
-                className="flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-[var(--accent)] text-white text-xs font-medium hover:opacity-90 disabled:opacity-60"
+                className="sm:col-span-2 flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-[var(--accent)] text-white text-xs font-medium hover:opacity-90 disabled:opacity-60"
               >
                 <FileText className="w-3.5 h-3.5" />
-                写入服务器 Obsidian 库
+                同步写入服务器 Obsidian 库（总纲领 + 留白）
               </button>
             )}
+            <button
+              type="button"
+              onClick={downloadMasterNote}
+              className="flex items-center justify-center gap-2 py-2 px-3 rounded-lg border border-[var(--line)] bg-[var(--surface-strong)] text-xs font-medium text-[var(--ink)] hover:bg-[var(--surface-subtle)]"
+            >
+              <Download className="w-3.5 h-3.5" />
+              导出总纲领 (.md)
+            </button>
             <button
               type="button"
               onClick={downloadMarkdown}
               className="flex items-center justify-center gap-2 py-2 px-3 rounded-lg border border-[var(--line)] bg-[var(--surface-strong)] text-xs font-medium text-[var(--ink)] hover:bg-[var(--surface-subtle)]"
             >
               <Download className="w-3.5 h-3.5" />
-              导出 Obsidian (.md)
+              导出留白资产 (.md)
             </button>
             <button
               type="button"

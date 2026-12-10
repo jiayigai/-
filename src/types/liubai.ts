@@ -2,6 +2,7 @@ export interface LiubaiSettings {
   paydayDayOfMonth: number;
   customPaydayOverride?: string;
   emotionBudgetPerCycle: number;
+  experienceBudgetPerCycle: number;
   etfTotalTarget: number;
   lastSalary: number;
 }
@@ -96,7 +97,21 @@ export interface SelfGrowthItem {
   takeaway?: string;
 }
 
-export type CoolingTargetPart = 'longterm' | 'emotion' | 'growth';
+export type ExperienceStatus = 'wishlist' | 'completed';
+
+export interface LifeExperienceItem {
+  id: string;
+  title: string;
+  category: string;
+  amount: number;
+  date: string;
+  status: ExperienceStatus;
+  companions?: string;
+  memoryDividend?: string;
+  rating?: number;
+}
+
+export type CoolingTargetPart = 'longterm' | 'emotion' | 'growth' | 'experience';
 export type CoolingStatus = 'cooling' | 'saved' | 'bought';
 
 export interface CoolingItem {
@@ -122,6 +137,7 @@ export interface LiubaiState {
   longTermItems: LongTermItem[];
   emotionalExpenses: EmotionalExpense[];
   selfGrowthItems: SelfGrowthItem[];
+  lifeExperiences: LifeExperienceItem[];
   coolingItems: CoolingItem[];
 }
 
