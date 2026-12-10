@@ -52,6 +52,45 @@
   --paper-accent-soft: rgba(157, 180, 143, 0.12);
 }
 
+/* Standalone Liubai App Theme Scope (Pine Green + Warm Paper) */
+.liubai-theme {
+  --canvas: #f6f5f0;
+  --surface: #fcfbf8;
+  --surface-strong: #ffffff;
+  --surface-subtle: #eeede7;
+  --ink: #242926;
+  --soft-ink: #4a534e;
+  --muted: #78827c;
+  --line: rgba(36, 41, 38, 0.1);
+  --line-strong: rgba(36, 41, 38, 0.2);
+
+  --accent: #2d5a4c;
+  --accent-deep: #21453a;
+  --accent-secondary: #3b7a64;
+  --accent-sand: #a68557;
+  --accent-lavender: #6c7288;
+  --danger: #b5544d;
+}
+
+.dark.liubai-theme {
+  --canvas: #151917;
+  --surface: #1c221f;
+  --surface-strong: #232a26;
+  --surface-subtle: #2a332e;
+  --ink: #ecf1ee;
+  --soft-ink: #c1ccc6;
+  --muted: #8b9991;
+  --line: rgba(236, 241, 238, 0.1);
+  --line-strong: rgba(236, 241, 238, 0.2);
+
+  --accent: #5fa88f;
+  --accent-deep: #7bc0a8;
+  --accent-secondary: #75b89d;
+  --accent-sand: #c9ab7a;
+  --accent-lavender: #979eb6;
+  --danger: #d47b74;
+}
+
 html {
   font-family: var(--font-sans);
   background-color: var(--canvas);

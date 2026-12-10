@@ -1,0 +1,18 @@
+{
+  "name": "留白 · 反消费主义与资产定力",
+  "short_name": "留白",
+  "description": "反消费主义个人资产管理、20万核心 ETF 仓位追踪与发薪日周期财务校准",
+  "start_url": "/liubai",
+  "scope": "/liubai",
+  "display": "standalone",
+  "background_color": "#f6f5f0",
+  "theme_color": "#2d5a4c",
+  "icons": [
+    {
+      "src": "/liubai-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

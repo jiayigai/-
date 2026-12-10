@@ -1,5 +1,36 @@
-import {createRoot} from 'react-dom/client';
+import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
+import LiubaiApp from './liubai/LiubaiApp.tsx';
 import './index.css';
 
-createRoot(document.getElementById('root')!).render(<App />);
+const isLiubaiRoute =
+  typeof window !== 'undefined' &&
+  (window.location.pathname === '/liubai' || window.location.pathname.startsWith('/liubai/'));
+
+if (isLiubaiRoute && typeof document !== 'undefined') {
+  document.title = '留白 · 反消费主义与资产定力';
+
+  const setLink = (rel: string, href: string) => {
+    let el = document.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`);
+    if (!el) {
+      el = document.createElement('link');
+      el.rel = rel;
+      document.head.appendChild(el);
+    }
+    el.href = href;
+  };
+
+  setLink('icon', '/liubai-icon.svg');
+  setLink('apple-touch-icon', '/liubai-icon.svg');
+  setLink('manifest', '/liubai-manifest.json');
+
+  let themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (!themeMeta) {
+    themeMeta = document.createElement('meta');
+    themeMeta.name = 'theme-color';
+    document.head.appendChild(themeMeta);
+  }
+  themeMeta.content = '#2d5a4c';
+}
+
+createRoot(document.getElementById('root')!).render(isLiubaiRoute ? <LiubaiApp /> : <App />);

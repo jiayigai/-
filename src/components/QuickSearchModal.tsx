@@ -13,7 +13,7 @@ const PAGE_ENTRIES: Array<{ id: NavPageId; title: string; subtitle: string; keyw
   { id: 'score', title: '习惯打分 v2.0', subtitle: '每日打分、奖励商店、规则定价与流水', keywords: 'score habit points reward 打分 积分 奖励' },
   { id: 'micro', title: '5–8 分钟微休', subtitle: '倒计时、维基百科、云旅游、财报与口语', keywords: 'micro break timer wiki travel finance ielts 微休' },
   { id: 'shopping', title: '购物清单', subtitle: '分类采购、星标优先与已购清理', keywords: 'shopping buy groceries 购物 清单 食材' },
-  { id: 'settings', title: '多端同步与设置', subtitle: 'Google云端登录、PWA安装、主题与备份', keywords: 'settings sync cloud pwa theme backup 设置 同步 备份' },
+  { id: 'settings', title: '多端同步与设置', subtitle: '自有服务器实时同步、PWA安装、主题与备份', keywords: 'settings sync cloud pwa theme backup 设置 同步 备份' },
 ];
 
 interface SearchResult {

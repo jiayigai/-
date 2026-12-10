@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#2d5a4c" />
+  <rect x="76" y="76" width="360" height="360" rx="56" fill="none" stroke="#f6f5f0" stroke-width="14" stroke-opacity="0.28" />
+  <rect x="132" y="132" width="248" height="248" rx="34" fill="#f6f5f0" fill-opacity="0.96" />
+  <text
+    x="256"
+    y="292"
+    text-anchor="middle"
+    font-family="'Noto Serif SC', 'Songti SC', Georgia, serif"
+    font-size="144"
+    font-weight="700"
+    fill="#2d5a4c"
+  >留</text>
+</svg>

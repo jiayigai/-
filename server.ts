@@ -11,11 +11,16 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
+const APP_MODE = process.env.APP_MODE === 'liubai' ? 'liubai' : 'all';
 const IS_PROD = process.env.NODE_ENV === 'production';
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, 'data'));
 const STATE_FILE = path.join(DATA_DIR, 'workbench.json');
 const AUTH_FILE = path.join(DATA_DIR, 'auth.json');
 const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
+const LIUBAI_STATE_FILE = path.join(DATA_DIR, 'liubai.json');
+const LIUBAI_AUTH_FILE = path.join(DATA_DIR, 'liubai-auth.json');
+const LIUBAI_BACKUPS_DIR = path.join(DATA_DIR, 'liubai-backups');
+const OBSIDIAN_FALLBACK_DIR = path.join(DATA_DIR, 'obsidian-export');
 const MAX_BACKUPS = 30;
 const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MIN_PASSPHRASE_LEN = 8;
@@ -100,6 +105,7 @@ function enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
 async function ensureDataDirs() {
   await fs.mkdir(DATA_DIR, { recursive: true });
   await fs.mkdir(BACKUPS_DIR, { recursive: true });
+  await fs.mkdir(LIUBAI_BACKUPS_DIR, { recursive: true });
 }
 
 async function atomicWriteJson(filePath: string, data: unknown) {
@@ -163,10 +169,10 @@ async function getAuthStatus(): Promise<{ configured: boolean; viaEnv: boolean }
   return { configured: Boolean(stored), viaEnv: false };
 }
 
-function issueSessionToken(): string {
+function issueSessionToken(sub: 'workbench-owner' | 'liubai-owner' = 'workbench-owner'): string {
   const payload = Buffer.from(
     JSON.stringify({
-      sub: 'workbench-owner',
+      sub,
       iat: Date.now(),
       exp: Date.now() + TOKEN_TTL_MS,
       nonce: crypto.randomBytes(8).toString('hex'),
@@ -177,7 +183,10 @@ function issueSessionToken(): string {
   return `${payload}.${sig}`;
 }
 
-function verifySessionToken(token: string | undefined): boolean {
+function verifySessionToken(
+  token: string | undefined,
+  expectedSub: 'workbench-owner' | 'liubai-owner' = 'workbench-owner',
+): boolean {
   if (!token || typeof token !== 'string') return false;
   const parts = token.split('.');
   if (parts.length !== 2) return false;
@@ -186,8 +195,8 @@ function verifySessionToken(token: string | undefined): boolean {
   const expected = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
   if (!timingSafeCompareStrings(sig, expected)) return false;
   try {
-    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { exp?: number };
-    return typeof parsed.exp === 'number' && parsed.exp > Date.now();
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { exp?: number; sub?: string };
+    return parsed.sub === expectedSub && typeof parsed.exp === 'number' && parsed.exp > Date.now();
   } catch {
     return false;
   }
@@ -201,8 +210,17 @@ function extractBearerToken(req: Request): string | undefined {
 
 function requireSyncAuth(req: Request, res: Response, next: NextFunction) {
   const token = extractBearerToken(req);
-  if (!verifySessionToken(token)) {
+  if (!verifySessionToken(token, 'workbench-owner')) {
     res.status(401).json({ error: '未授权或同步会话已过期，请重新验证同步口令' });
+    return;
+  }
+  next();
+}
+
+function requireLiubaiAuth(req: Request, res: Response, next: NextFunction) {
+  const token = extractBearerToken(req);
+  if (!verifySessionToken(token, 'liubai-owner')) {
+    res.status(401).json({ error: '未授权或留白同步会话已过期，请重新验证同步口令' });
     return;
   }
   next();
@@ -376,6 +394,344 @@ async function saveStateAtomic(
   });
 }
 
+// ========== STANDALONE LIUBAI APP STORAGE, AUTH & OBSIDIAN EXPORT ==========
+
+interface LiubaiBackupMeta {
+  id: string;
+  createdAt: string;
+  reason: string;
+  totalPool: number;
+  longTermCount: number;
+  coolingCount: number;
+}
+
+interface LiubaiBackupEnvelope extends LiubaiBackupMeta {
+  revision: number;
+  state: Record<string, unknown>;
+}
+
+let cachedLiubaiEnvelope: StoredStateEnvelope | null = null;
+let lastLiubaiAutoBackupAt = 0;
+
+function getLiubaiEnvPassphrase(): string {
+  return String(process.env.LIUBAI_PASSPHRASE || process.env.SYNC_PASSPHRASE || '').trim();
+}
+
+async function readLiubaiAuthRecord(): Promise<StoredAuthRecord | null> {
+  try {
+    const raw = await fs.readFile(LIUBAI_AUTH_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<StoredAuthRecord>;
+    if (typeof parsed.salt === 'string' && typeof parsed.hash === 'string') {
+      return {
+        salt: parsed.salt,
+        hash: parsed.hash,
+        createdAt: String(parsed.createdAt || new Date().toISOString()),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function getLiubaiAuthStatus(): Promise<{ configured: boolean; viaEnv: boolean }> {
+  const stored = await readLiubaiAuthRecord();
+  if (stored) return { configured: true, viaEnv: false };
+  const envPass = getLiubaiEnvPassphrase();
+  if (envPass) return { configured: true, viaEnv: true };
+  return { configured: false, viaEnv: false };
+}
+
+async function verifyLiubaiPassphrase(candidate: string): Promise<boolean> {
+  const trimmed = candidate.trim();
+  if (!trimmed) return false;
+  const stored = await readLiubaiAuthRecord();
+  if (stored) {
+    const derived = crypto.scryptSync(trimmed, stored.salt, 64);
+    const storedBuf = Buffer.from(stored.hash, 'hex');
+    if (derived.length !== storedBuf.length) return false;
+    return crypto.timingSafeEqual(derived, storedBuf);
+  }
+  const envPass = getLiubaiEnvPassphrase();
+  if (envPass) {
+    return timingSafeCompareStrings(trimmed, envPass);
+  }
+  return false;
+}
+
+function isValidLiubaiPayload(v: unknown): v is Record<string, unknown> {
+  if (!isPlainObject(v)) return false;
+  return (
+    Array.isArray(v.etfHoldings) ||
+    Array.isArray(v.longTermItems) ||
+    Array.isArray(v.emotionalExpenses) ||
+    Array.isArray(v.selfGrowthItems) ||
+    Array.isArray(v.coolingItems)
+  );
+}
+
+function summarizeLiubaiState(state: Record<string, unknown>) {
+  const cash = Number(state.liquidCash) || 0;
+  const etfs = Array.isArray(state.etfHoldings) ? state.etfHoldings.filter(isPlainObject) : [];
+  const others = Array.isArray(state.otherInvestments) ? state.otherInvestments.filter(isPlainObject) : [];
+  const etfMv = etfs.reduce((s, h) => s + (Number(h.marketValue) || 0), 0);
+  const otherMv = others.reduce((s, o) => s + (Number(o.marketValue) || 0), 0);
+  const longTermCount = Array.isArray(state.longTermItems) ? state.longTermItems.length : 0;
+  const coolingCount = Array.isArray(state.coolingItems) ? state.coolingItems.length : 0;
+  return { totalPool: cash + etfMv + otherMv, longTermCount, coolingCount };
+}
+
+async function readStoredLiubaiState(): Promise<StoredStateEnvelope | null> {
+  if (cachedLiubaiEnvelope) return cachedLiubaiEnvelope;
+  try {
+    const raw = await fs.readFile(LIUBAI_STATE_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<StoredStateEnvelope>;
+    if (isValidLiubaiPayload(parsed.state)) {
+      cachedLiubaiEnvelope = {
+        revision: Math.max(1, Number(parsed.revision) || 1),
+        updatedAt: String(parsed.updatedAt || new Date().toISOString()),
+        state: parsed.state,
+      };
+      return cachedLiubaiEnvelope;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function listLiubaiBackups(): Promise<LiubaiBackupMeta[]> {
+  await ensureDataDirs();
+  try {
+    const entries = await fs.readdir(LIUBAI_BACKUPS_DIR);
+    const jsonFiles = entries
+      .filter((name) => name.endsWith('.json') && /^[a-zA-Z0-9_-]+\.json$/.test(name))
+      .sort()
+      .reverse()
+      .slice(0, MAX_BACKUPS);
+
+    const metas: LiubaiBackupMeta[] = [];
+    for (const file of jsonFiles) {
+      try {
+        const resolved = path.resolve(LIUBAI_BACKUPS_DIR, file);
+        if (!resolved.startsWith(LIUBAI_BACKUPS_DIR + path.sep)) continue;
+        const raw = await fs.readFile(resolved, 'utf8');
+        const parsed = JSON.parse(raw) as Partial<LiubaiBackupEnvelope>;
+        if (parsed.id && isValidLiubaiPayload(parsed.state)) {
+          const stats = summarizeLiubaiState(parsed.state);
+          metas.push({
+            id: String(parsed.id),
+            createdAt: String(parsed.createdAt || new Date().toISOString()),
+            reason: String(parsed.reason || '留白服务器快照'),
+            totalPool: Number.isFinite(parsed.totalPool) ? Number(parsed.totalPool) : stats.totalPool,
+            longTermCount: Number.isFinite(parsed.longTermCount) ? Number(parsed.longTermCount) : stats.longTermCount,
+            coolingCount: Number.isFinite(parsed.coolingCount) ? Number(parsed.coolingCount) : stats.coolingCount,
+          });
+        }
+      } catch {
+        // ignore malformed backup entry
+      }
+    }
+    return metas;
+  } catch {
+    return [];
+  }
+}
+
+async function writeLiubaiBackup(envelope: StoredStateEnvelope, reason: string): Promise<LiubaiBackupMeta> {
+  await ensureDataDirs();
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const id = `lb_${stamp}_${crypto.randomBytes(3).toString('hex')}`;
+  const stats = summarizeLiubaiState(envelope.state);
+  const backupDoc: LiubaiBackupEnvelope = {
+    id,
+    createdAt: new Date().toISOString(),
+    reason,
+    revision: envelope.revision,
+    totalPool: stats.totalPool,
+    longTermCount: stats.longTermCount,
+    coolingCount: stats.coolingCount,
+    state: envelope.state,
+  };
+  const targetPath = path.resolve(LIUBAI_BACKUPS_DIR, `${id}.json`);
+  if (!targetPath.startsWith(LIUBAI_BACKUPS_DIR + path.sep)) {
+    throw new Error('Invalid Liubai backup path');
+  }
+  await atomicWriteJson(targetPath, backupDoc);
+
+  const files = (await fs.readdir(LIUBAI_BACKUPS_DIR))
+    .filter((f) => f.endsWith('.json') && /^[a-zA-Z0-9_-]+\.json$/.test(f))
+    .sort()
+    .reverse();
+  for (const stale of files.slice(MAX_BACKUPS)) {
+    const stalePath = path.resolve(LIUBAI_BACKUPS_DIR, stale);
+    if (stalePath.startsWith(LIUBAI_BACKUPS_DIR + path.sep)) {
+      await fs.unlink(stalePath).catch(() => undefined);
+    }
+  }
+
+  lastLiubaiAutoBackupAt = Date.now();
+  return {
+    id: backupDoc.id,
+    createdAt: backupDoc.createdAt,
+    reason: backupDoc.reason,
+    totalPool: backupDoc.totalPool,
+    longTermCount: backupDoc.longTermCount,
+    coolingCount: backupDoc.coolingCount,
+  };
+}
+
+async function saveLiubaiStateAtomic(
+  nextState: Record<string, unknown>,
+  options?: { backupReason?: string; forceBackup?: boolean },
+): Promise<StoredStateEnvelope> {
+  return enqueueWrite(async () => {
+    const prev = await readStoredLiubaiState();
+    if (prev) {
+      const periodicDue = Date.now() - lastLiubaiAutoBackupAt > 30 * 60 * 1000;
+      if (options?.forceBackup) {
+        await writeLiubaiBackup(prev, options.backupReason || '操作前自动备份');
+      } else if (periodicDue) {
+        await writeLiubaiBackup(prev, '留白定时安全快照');
+      }
+    }
+    const nextEnvelope: StoredStateEnvelope = {
+      revision: (prev?.revision || 0) + 1,
+      updatedAt: new Date().toISOString(),
+      state: nextState,
+    };
+    await atomicWriteJson(LIUBAI_STATE_FILE, nextEnvelope);
+    cachedLiubaiEnvelope = nextEnvelope;
+    return nextEnvelope;
+  });
+}
+
+function getBeijingDateStr(): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const y = parts.find((p) => p.type === 'year')?.value || '2026';
+  const m = parts.find((p) => p.type === 'month')?.value || '01';
+  const d = parts.find((p) => p.type === 'day')?.value || '01';
+  return `${y}-${m}-${d}`;
+}
+
+function fmtMoney(n: number): string {
+  const val = Number.isFinite(n) ? n : 0;
+  return `${val < 0 ? '-' : ''}¥${Math.abs(val).toLocaleString('zh-CN', { maximumFractionDigits: 0 })}`;
+}
+
+function fmtPct(ratio: number, signed = false): string {
+  const pct = (Number.isFinite(ratio) ? ratio : 0) * 100;
+  return `${signed && pct > 0 ? '+' : ''}${pct.toFixed(1)}%`;
+}
+
+async function resolveObsidianVaultRoot(): Promise<{ rootDir: string; usingFallbackDir: boolean }> {
+  const candidates = [
+    String(process.env.OBSIDIAN_VAULT_DIR || '').trim(),
+    '/www/obsidian-vault',
+  ].filter(Boolean);
+
+  for (const dir of candidates) {
+    const resolved = path.resolve(dir);
+    try {
+      const stat = await fs.stat(resolved);
+      if (stat.isDirectory()) {
+        await fs.access(resolved, fs.constants.W_OK);
+        return { rootDir: resolved, usingFallbackDir: false };
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  await fs.mkdir(OBSIDIAN_FALLBACK_DIR, { recursive: true });
+  return { rootDir: OBSIDIAN_FALLBACK_DIR, usingFallbackDir: true };
+}
+
+async function writeLiubaiObsidianNote(state: Record<string, unknown>): Promise<{
+  syncedAt: string;
+  file: string;
+  usingFallbackDir: boolean;
+}> {
+  const dateStr = getBeijingDateStr();
+  const vault = await resolveObsidianVaultRoot();
+  const liquidCash = Number(state.liquidCash) || 0;
+  const etfHoldings = Array.isArray(state.etfHoldings) ? state.etfHoldings.filter(isPlainObject) : [];
+  const otherInv = Array.isArray(state.otherInvestments) ? state.otherInvestments.filter(isPlainObject) : [];
+  const longTermItems = Array.isArray(state.longTermItems) ? state.longTermItems.filter(isPlainObject) : [];
+  const emotionalExpenses = Array.isArray(state.emotionalExpenses) ? state.emotionalExpenses.filter(isPlainObject) : [];
+  const selfGrowthItems = Array.isArray(state.selfGrowthItems) ? state.selfGrowthItems.filter(isPlainObject) : [];
+  const coolingItems = Array.isArray(state.coolingItems) ? state.coolingItems.filter(isPlainObject) : [];
+  const settings = isPlainObject(state.settings) ? state.settings : {};
+
+  const etfCost = etfHoldings.reduce((s, h) => s + (Number(h.costBasis) || 0), 0);
+  const etfMv = etfHoldings.reduce((s, h) => s + (Number(h.marketValue) || 0), 0);
+  const otherCost = otherInv.reduce((s, o) => s + (Number(o.costBasis) || 0), 0);
+  const otherMv = otherInv.reduce((s, o) => s + (Number(o.marketValue) || 0), 0);
+  const totalPool = liquidCash + etfMv + otherMv;
+  const etfTarget = Math.max(1, Number(settings.etfTotalTarget) || 200000);
+  const coolingSaved = coolingItems
+    .filter((c) => c.status === 'saved')
+    .reduce((s, c) => s + (Number(c.price) || 0), 0);
+  const coolingActiveCount = coolingItems.filter((c) => c.status === 'cooling').length;
+
+  const md = [
+    '---',
+    'title: 留白与资产定力',
+    `updated: ${new Date().toISOString()}`,
+    'tags: [留白, 反消费主义, ETF资产池]',
+    '---',
+    '',
+    '# 留白 · 反消费主义与资产定力',
+    '',
+    `> 更新日期：${dateStr}（由独立应用「留白」自动同步）`,
+    '',
+    '## 一、总资金池三层结构',
+    `- **总资金池**：${fmtMoney(totalPool)}`,
+    `- **流动现金**：${fmtMoney(liquidCash)}`,
+    `- **核心 ETF**：${fmtMoney(etfMv)}（投入本金 ${fmtMoney(etfCost)}，盈亏 ${etfMv - etfCost >= 0 ? '+' : ''}${fmtMoney(etfMv - etfCost)}，进度 ${fmtPct(etfMv / etfTarget)}）`,
+    `- **其他理财**：${fmtMoney(otherMv)}（投入本金 ${fmtMoney(otherCost)}）`,
+    '',
+    '## 二、核心 ETF 仓位偏离表',
+    '| 标的 | 投入本金 | 当前市值 | 实际占比 | 目标占比 | 偏离度 |',
+    '| --- | ---: | ---: | ---: | ---: | ---: |',
+    ...etfHoldings.map((h) => {
+      const mv = Number(h.marketValue) || 0;
+      const cb = Number(h.costBasis) || 0;
+      const tgt = Number(h.targetAmount) || 0;
+      const actualR = etfMv > 0 ? mv / etfMv : 0;
+      const targetR = tgt / etfTarget;
+      return `| ${String(h.name || '')} | ${fmtMoney(cb)} | ${fmtMoney(mv)} | ${fmtPct(actualR)} | ${fmtPct(targetR)} | ${fmtPct(actualR - targetR, true)} |`;
+    }),
+    '',
+    '## 三、反消费与消化进度',
+    `- **冷静箱累计省下**：${fmtMoney(coolingSaved)}（冷静中 ${coolingActiveCount} 件）`,
+    `- **服役中长期物品**：${longTermItems.filter((x) => x.status !== 'retired').length} 件`,
+    `- **待回访情绪消费**：${emotionalExpenses.filter((x) => x.review === 'pending').length} 笔`,
+    `- **未开始/进行中自我提升**：${selfGrowthItems.filter((x) => x.status === 'not_started' || x.status === 'in_progress').length} 项`,
+    '',
+  ].join('\n');
+
+  const relPath = path.join('留白', '00-留白与资产定力.md');
+  const resolved = path.resolve(vault.rootDir, relPath);
+  if (!resolved.startsWith(vault.rootDir + path.sep)) {
+    throw new Error('Blocked path outside Obsidian vault');
+  }
+  await fs.mkdir(path.dirname(resolved), { recursive: true });
+  const tmpPath = `${resolved}.${crypto.randomBytes(5).toString('hex')}.tmp`;
+  await fs.writeFile(tmpPath, md, 'utf8');
+  await fs.rename(tmpPath, resolved);
+
+  return {
+    syncedAt: new Date().toISOString(),
+    file: relPath.split(path.sep).join('/'),
+    usingFallbackDir: vault.usingFallbackDir,
+  };
+}
+
 async function startServer() {
   await ensureDataDirs();
 
@@ -385,12 +741,24 @@ async function startServer() {
 
   const httpServer = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true, maxPayload: 10 * 1024 * 1024 });
+  const liubaiWss = new WebSocketServer({ noServer: true, maxPayload: 10 * 1024 * 1024 });
   const socketMeta = new WeakMap<WebSocket, AuthSocketMeta>();
+  const liubaiSocketMeta = new WeakMap<WebSocket, AuthSocketMeta>();
 
   const getConnectedDeviceCount = () => {
     let count = 0;
     for (const client of wss.clients) {
       if (client.readyState === WebSocket.OPEN && socketMeta.get(client)?.authenticated) {
+        count += 1;
+      }
+    }
+    return count;
+  };
+
+  const getLiubaiConnectedDeviceCount = () => {
+    let count = 0;
+    for (const client of liubaiWss.clients) {
+      if (client.readyState === WebSocket.OPEN && liubaiSocketMeta.get(client)?.authenticated) {
         count += 1;
       }
     }
@@ -404,6 +772,18 @@ async function startServer() {
     });
     for (const client of wss.clients) {
       if (client.readyState === WebSocket.OPEN && socketMeta.get(client)?.authenticated) {
+        client.send(msg);
+      }
+    }
+  };
+
+  const broadcastLiubaiPresence = () => {
+    const msg = JSON.stringify({
+      type: 'presence',
+      connectedDevices: getLiubaiConnectedDeviceCount(),
+    });
+    for (const client of liubaiWss.clients) {
+      if (client.readyState === WebSocket.OPEN && liubaiSocketMeta.get(client)?.authenticated) {
         client.send(msg);
       }
     }
@@ -425,13 +805,36 @@ async function startServer() {
     }
   };
 
-  // Handle WebSocket upgrade ONLY for /ws/sync (preserve Vite dev HMR upgrades)
+  const broadcastLiubaiUpdated = (envelope: StoredStateEnvelope, sourceClientId?: string) => {
+    const msg = JSON.stringify({
+      type: 'state:updated',
+      revision: envelope.revision,
+      updatedAt: envelope.updatedAt,
+      sourceClientId: sourceClientId || '',
+      state: envelope.state,
+    });
+    for (const client of liubaiWss.clients) {
+      const meta = liubaiSocketMeta.get(client);
+      if (client.readyState !== WebSocket.OPEN || !meta?.authenticated) continue;
+      if (sourceClientId && meta.clientId === sourceClientId) continue;
+      client.send(msg);
+    }
+  };
+
+  // Handle WebSocket upgrade for /ws/sync (workbench) and /ws/liubai (standalone Liubai)
   httpServer.on('upgrade', (req, socket, head) => {
     const pathname = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`).pathname;
-    if (pathname !== '/ws/sync') return;
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      wss.emit('connection', ws, req);
-    });
+    if (pathname === '/ws/sync') {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+      return;
+    }
+    if (pathname === '/ws/liubai') {
+      liubaiWss.handleUpgrade(req, socket, head, (ws) => {
+        liubaiWss.emit('connection', ws, req);
+      });
+    }
   });
 
   wss.on('connection', (ws) => {
@@ -465,7 +868,10 @@ async function startServer() {
       }
 
       if (!meta.authenticated) {
-        if (msg.type !== 'auth' || !verifySessionToken(typeof msg.token === 'string' ? msg.token : undefined)) {
+        if (
+          msg.type !== 'auth' ||
+          !verifySessionToken(typeof msg.token === 'string' ? msg.token : undefined, 'workbench-owner')
+        ) {
           ws.close(4001, 'Unauthorized');
           return;
         }
@@ -522,17 +928,111 @@ async function startServer() {
     });
   });
 
+  liubaiWss.on('connection', (ws) => {
+    const meta: AuthSocketMeta = { authenticated: false, clientId: '', isAlive: true };
+    liubaiSocketMeta.set(ws, meta);
+
+    const authTimeout = setTimeout(() => {
+      if (!meta.authenticated && ws.readyState === WebSocket.OPEN) {
+        ws.close(4001, 'Authentication timeout');
+      }
+    }, 8000);
+
+    ws.on('pong', () => {
+      meta.isAlive = true;
+    });
+
+    ws.on('message', async (rawBuf) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(rawBuf.toString('utf8')) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      if (msg.type === 'ping') {
+        meta.isAlive = true;
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+        }
+        return;
+      }
+
+      if (!meta.authenticated) {
+        if (
+          msg.type !== 'auth' ||
+          !verifySessionToken(typeof msg.token === 'string' ? msg.token : undefined, 'liubai-owner')
+        ) {
+          ws.close(4001, 'Unauthorized');
+          return;
+        }
+        clearTimeout(authTimeout);
+        meta.authenticated = true;
+        meta.clientId = typeof msg.clientId === 'string' ? msg.clientId.slice(0, 64) : crypto.randomUUID();
+
+        const current = await readStoredLiubaiState();
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(
+            JSON.stringify({
+              type: 'auth:ok',
+              revision: current?.revision || 0,
+              updatedAt: current?.updatedAt || null,
+              hasState: Boolean(current),
+              connectedDevices: getLiubaiConnectedDeviceCount(),
+            }),
+          );
+        }
+        broadcastLiubaiPresence();
+        return;
+      }
+
+      if (msg.type === 'state:push' && isValidLiubaiPayload(msg.state)) {
+        try {
+          const sourceId = typeof msg.clientId === 'string' ? msg.clientId.slice(0, 64) : meta.clientId;
+          const saved = await saveLiubaiStateAtomic(msg.state);
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: 'state:ack',
+                revision: saved.revision,
+                updatedAt: saved.updatedAt,
+              }),
+            );
+          }
+          broadcastLiubaiUpdated(saved, sourceId);
+        } catch (err) {
+          console.error('Liubai WS state:push failed:', err);
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'error', message: '留白服务器保存失败' }));
+          }
+        }
+      }
+    });
+
+    ws.on('close', () => {
+      clearTimeout(authTimeout);
+      if (meta.authenticated) {
+        broadcastLiubaiPresence();
+      }
+    });
+  });
+
   // WebSocket heartbeat to clean up dead mobile connections
   setInterval(() => {
-    for (const client of wss.clients) {
-      const meta = socketMeta.get(client);
-      if (!meta) continue;
-      if (!meta.isAlive) {
-        client.terminate();
-        continue;
+    for (const [server, metaMap] of [
+      [wss, socketMeta],
+      [liubaiWss, liubaiSocketMeta],
+    ] as const) {
+      for (const client of server.clients) {
+        const meta = metaMap.get(client);
+        if (!meta) continue;
+        if (!meta.isAlive) {
+          client.terminate();
+          continue;
+        }
+        meta.isAlive = false;
+        client.ping();
       }
-      meta.isAlive = false;
-      client.ping();
     }
   }, 25_000).unref();
 
@@ -728,10 +1228,213 @@ async function startServer() {
     }
   });
 
+  // ========== STANDALONE LIUBAI REST API ROUTES ==========
+
+  app.get('/api/liubai/status', async (_req, res) => {
+    const authInfo = await getLiubaiAuthStatus();
+    const current = await readStoredLiubaiState();
+    res.json({
+      ok: true,
+      configured: authInfo.configured,
+      viaEnv: authInfo.viaEnv,
+      hasState: Boolean(current),
+      revision: current?.revision || 0,
+      updatedAt: current?.updatedAt || null,
+    });
+  });
+
+  app.post('/api/liubai/setup', async (req, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkAuthRateLimit(ip)) {
+      res.status(429).json({ error: '尝试次数过多，请 15 分钟后再试' });
+      return;
+    }
+
+    const authInfo = await getLiubaiAuthStatus();
+    if (authInfo.configured) {
+      res.status(403).json({ error: '留白同步口令已初始化，请直接输入口令连接' });
+      return;
+    }
+
+    const passphrase = typeof req.body?.passphrase === 'string' ? req.body.passphrase.trim() : '';
+    if (passphrase.length < MIN_PASSPHRASE_LEN || passphrase.length > 128) {
+      res.status(400).json({ error: `同步口令长度需在 ${MIN_PASSPHRASE_LEN} 至 128 位之间` });
+      return;
+    }
+
+    try {
+      await enqueueWrite(async () => {
+        const recheck = await getLiubaiAuthStatus();
+        if (recheck.configured) throw new Error('ALREADY_CONFIGURED');
+        const record = hashPassphrase(passphrase);
+        await atomicWriteJson(LIUBAI_AUTH_FILE, record);
+      });
+      resetAuthRateLimit(ip);
+      const token = issueSessionToken('liubai-owner');
+      res.json({ ok: true, token });
+    } catch (err) {
+      if (err instanceof Error && err.message === 'ALREADY_CONFIGURED') {
+        res.status(403).json({ error: '留白同步口令已初始化，请直接输入口令连接' });
+        return;
+      }
+      console.error('Liubai setup passphrase error:', err);
+      res.status(500).json({ error: '保存留白同步口令失败，请检查服务器数据目录权限' });
+    }
+  });
+
+  app.post('/api/liubai/login', async (req, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkAuthRateLimit(ip)) {
+      res.status(429).json({ error: '口令错误次数过多，请 15 分钟后再试' });
+      return;
+    }
+
+    const authInfo = await getLiubaiAuthStatus();
+    if (!authInfo.configured) {
+      res.status(400).json({ error: '服务器尚未设置同步口令，请先初始化口令' });
+      return;
+    }
+
+    const passphrase = typeof req.body?.passphrase === 'string' ? req.body.passphrase : '';
+    const valid = await verifyLiubaiPassphrase(passphrase);
+    if (!valid) {
+      res.status(401).json({ error: '同步口令不正确' });
+      return;
+    }
+
+    resetAuthRateLimit(ip);
+    const token = issueSessionToken('liubai-owner');
+    const current = await readStoredLiubaiState();
+    res.json({
+      ok: true,
+      token,
+      hasState: Boolean(current),
+      revision: current?.revision || 0,
+      updatedAt: current?.updatedAt || null,
+      connectedDevices: getLiubaiConnectedDeviceCount(),
+    });
+  });
+
+  app.get('/api/liubai/state', requireLiubaiAuth, async (_req, res) => {
+    const current = await readStoredLiubaiState();
+    const backups = await listLiubaiBackups();
+    res.json({
+      ok: true,
+      hasState: Boolean(current),
+      revision: current?.revision || 0,
+      updatedAt: current?.updatedAt || null,
+      state: current?.state || null,
+      backups,
+      connectedDevices: getLiubaiConnectedDeviceCount(),
+    });
+  });
+
+  app.put('/api/liubai/state', requireLiubaiAuth, async (req, res) => {
+    const incomingState = req.body?.state;
+    const clientId = typeof req.body?.clientId === 'string' ? req.body.clientId.slice(0, 64) : '';
+    const forceBackup = Boolean(req.body?.forceBackup);
+    const backupReason = typeof req.body?.backupReason === 'string' ? req.body.backupReason.slice(0, 80) : undefined;
+
+    if (!isValidLiubaiPayload(incomingState)) {
+      res.status(400).json({ error: '提交的留白数据格式无效' });
+      return;
+    }
+
+    try {
+      const saved = await saveLiubaiStateAtomic(incomingState, { forceBackup, backupReason });
+      broadcastLiubaiUpdated(saved, clientId);
+      const backups = await listLiubaiBackups();
+      res.json({
+        ok: true,
+        revision: saved.revision,
+        updatedAt: saved.updatedAt,
+        backups,
+      });
+    } catch (err) {
+      console.error('PUT /api/liubai/state failed:', err);
+      res.status(500).json({ error: '留白服务器写入失败，请检查磁盘权限' });
+    }
+  });
+
+  app.post('/api/liubai/backups/create', requireLiubaiAuth, async (req, res) => {
+    const current = await readStoredLiubaiState();
+    if (!current) {
+      res.status(404).json({ error: '暂无可备份的留白数据' });
+      return;
+    }
+    const reason =
+      typeof req.body?.reason === 'string' && req.body.reason.trim()
+        ? req.body.reason.trim().slice(0, 80)
+        : '手动创建留白快照';
+    const backup = await enqueueWrite(() => writeLiubaiBackup(current, reason));
+    const backups = await listLiubaiBackups();
+    res.json({ ok: true, backup, backups });
+  });
+
+  app.post('/api/liubai/backups/:id/restore', requireLiubaiAuth, async (req, res) => {
+    const rawId = String(req.params.id || '');
+    if (!/^[a-zA-Z0-9_-]{4,80}$/.test(rawId)) {
+      res.status(400).json({ error: '无效的快照编号' });
+      return;
+    }
+    const targetPath = path.resolve(LIUBAI_BACKUPS_DIR, `${rawId}.json`);
+    if (!targetPath.startsWith(LIUBAI_BACKUPS_DIR + path.sep)) {
+      res.status(400).json({ error: '无效的快照路径' });
+      return;
+    }
+    try {
+      const raw = await fs.readFile(targetPath, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<LiubaiBackupEnvelope>;
+      if (!isValidLiubaiPayload(parsed.state)) {
+        res.status(400).json({ error: '快照文件内容无效' });
+        return;
+      }
+      const saved = await saveLiubaiStateAtomic(parsed.state, {
+        forceBackup: true,
+        backupReason: '恢复留白快照前自动保护',
+      });
+      broadcastLiubaiUpdated(saved);
+      const backups = await listLiubaiBackups();
+      res.json({
+        ok: true,
+        revision: saved.revision,
+        updatedAt: saved.updatedAt,
+        state: saved.state,
+        backups,
+      });
+    } catch {
+      res.status(404).json({ error: '未找到指定留白快照' });
+    }
+  });
+
+  app.post('/api/liubai/obsidian-sync', requireLiubaiAuth, async (req, res) => {
+    try {
+      const bodyState = req.body?.state;
+      const stored = await readStoredLiubaiState();
+      const targetState = isValidLiubaiPayload(bodyState) ? bodyState : stored?.state;
+      if (!targetState) {
+        res.status(400).json({ error: '暂无可写入的留白数据' });
+        return;
+      }
+      const result = await enqueueWrite(() => writeLiubaiObsidianNote(targetState));
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      console.error('POST /api/liubai/obsidian-sync failed:', err);
+      res.status(500).json({ error: '写入 Obsidian 笔记失败，请检查目录权限' });
+    }
+  });
+
   // Return JSON 404 for unknown /api routes
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found' });
   });
+
+  // When running as a dedicated standalone Liubai service (APP_MODE=liubai), route / directly to /liubai
+  if (APP_MODE === 'liubai') {
+    app.get('/', (_req, res) => {
+      res.redirect(302, '/liubai');
+    });
+  }
 
   // ========== FRONTEND SERVING (DEV VITE MIDDLEWARE / PROD DIST) ==========
 
@@ -752,11 +1455,62 @@ async function startServer() {
       const vite = await createViteServer({
         server: {
           middlewareMode: true,
+          ws: disableHmr ? false : undefined,
           hmr: disableHmr ? false : { server: httpServer },
           watch: disableHmr ? null : {},
         },
         appType: 'spa',
       });
+      if (disableHmr) {
+        // Vite 8 still serves /@vite/client pointing at port 24678 in middlewareMode even when
+        // server.ws === false. Provide a lightweight no-WebSocket shim with all client exports.
+        app.get('/@vite/client', (_req, res) => {
+          res.type('application/javascript').send(`
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    document.head.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+export function injectQuery(url, queryToInject) {
+  if (url[0] !== '.' && url[0] !== '/') return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const { search, hash } = new URL(url, 'http://vite.dev');
+  return pathname + '?' + queryToInject + (search ? '&' + search.slice(1) : '') + hash;
+}
+export function createHotContext() {
+  const noop = () => {};
+  return {
+    data: {},
+    accept: noop,
+    acceptExports: noop,
+    dispose: noop,
+    prune: noop,
+    invalidate: noop,
+    on: noop,
+    off: noop,
+    send: noop,
+  };
+}
+export class ErrorOverlay extends HTMLElement {}
+`);
+        });
+      }
       app.use(vite.middlewares);
     } catch {
       serveStaticDist();
