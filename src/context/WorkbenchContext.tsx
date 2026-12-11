@@ -167,6 +167,7 @@ interface WorkbenchContextValue {
   pushToSelfHostedServer: (forceBackup?: boolean, backupReason?: string) => Promise<void>;
   createServerBackup: (reason?: string) => Promise<void>;
   restoreServerBackup: (backupId: string) => Promise<void>;
+  getServerAuthHeaders: () => Record<string, string>;
 
   // Daily Sheet & Weekly Goal
   updateDailySheet: (date: string, updater: (sheet: DailySheetData) => DailySheetData, immediate?: boolean) => void;
@@ -329,6 +330,11 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const scheduleServerPushRef = useRef<() => void>(() => undefined);
 
   const serverSyncConnected = serverSyncState === 'connected' || serverSyncState === 'reconnecting';
+
+  const getServerAuthHeaders = useCallback((): Record<string, string> => {
+    const token = serverTokenRef.current;
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  }, []);
 
   // Synchronous state update helper: eliminates React 19 deferred updater race conditions
   const commitLocalState = useCallback((updater: (prev: WorkbenchState) => WorkbenchState): WorkbenchState => {
@@ -3502,6 +3508,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       pushToSelfHostedServer,
       createServerBackup,
       restoreServerBackup,
+      getServerAuthHeaders,
       updateDailySheet,
       updateWeeklyGoal,
       updateDayPlan,
@@ -3581,6 +3588,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       pushToSelfHostedServer,
       createServerBackup,
       restoreServerBackup,
+      getServerAuthHeaders,
       updateDailySheet,
       updateWeeklyGoal,
       updateDayPlan,

@@ -1,6 +1,6 @@
 export type NavPageId =
   | 'home'
-  | 'plan'
+  | 'market'
   | 'tasks'
   | 'quadrants'
   | 'calendar'

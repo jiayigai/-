@@ -88,16 +88,22 @@ export const downloadFile = (content: string, filename: string, type = 'applicat
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 };
 
-// 8 Time Blocks per 工作台开发文件.md
-export const TIME_BLOCKS: Array<[string, string, string]> = [
-  ['08:00', '10:00', ''],
-  ['10:00', '12:00', ''],
-  ['12:00', '13:30', ''],
-  ['13:30', '14:00', '琐事'],
-  ['14:00', '16:00', ''],
-  ['16:00', '18:00', ''],
-  ['18:00', '20:00', ''],
-  ['20:00', '22:00', ''],
+// 5 Time Blocks: 上班前 / 上午 / 午休 / 下午 / 下班后
+export interface TimeBlockDef {
+  id: string;
+  label: string;
+  rangeText: string;
+  start: string;
+  end: string;
+  defaultTime: string;
+}
+
+export const TIME_BLOCKS: TimeBlockDef[] = [
+  { id: 'before_work', label: '上班前', rangeText: '09:00前', start: '00:00', end: '09:00', defaultTime: '07:30' },
+  { id: 'morning', label: '上午', rangeText: '09:00–12:00', start: '09:00', end: '12:00', defaultTime: '09:30' },
+  { id: 'lunch', label: '午休', rangeText: '12:00–14:00', start: '12:00', end: '14:00', defaultTime: '12:30' },
+  { id: 'afternoon', label: '下午', rangeText: '14:00–18:00', start: '14:00', end: '18:00', defaultTime: '14:30' },
+  { id: 'after_work', label: '下班后', rangeText: '18:00后', start: '18:00', end: '24:00', defaultTime: '19:00' },
 ];
 
 export const PRIORITY_NAMES: Record<PriorityLevel, string> = {

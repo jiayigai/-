@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowRight, BellRing, Check, Edit3, Printer } from 'lucide-react';
+import { ArrowRight, BellRing, Check, ChevronLeft, ChevronRight, Edit3, Printer } from 'lucide-react';
 import { useWorkbench } from '../context/WorkbenchContext';
 import { EventModal, TaskModal } from '../components/Modals';
 import type { CalendarEvent, ScoreRoutine, TaskItem } from '../types/workbench';
 import {
+  addDays,
   blankDailySheet,
   calcDayScore,
   calcScoreGlobalStats,
@@ -82,7 +83,13 @@ export const HomeView: React.FC = () => {
     toast,
   } = useWorkbench();
 
-  const t = today();
+  const todayStr = today();
+  const tomorrowStr = addDays(todayStr, 1);
+  const [selectedDate, setSelectedDate] = useState<string>(() => today());
+
+  const t = selectedDate;
+  const isToday = t === todayStr;
+  const isTomorrow = t === tomorrowStr;
   const weekStart = weekStartOf(t);
   const daily = state.daily[t] ? normalizeDailySheet(state.daily[t]) : blankDailySheet();
   const weekGoal = state.weeklyGoals[weekStart] || '';
@@ -90,6 +97,12 @@ export const HomeView: React.FC = () => {
   const [editingTask, setEditingTask] = useState<Partial<TaskItem> | null>(null);
   const [editingEvent, setEditingEvent] = useState<Partial<CalendarEvent> | null>(null);
   const [newTodoDrafts, setNewTodoDrafts] = useState<Record<number, string>>({});
+
+  const jumpDate = (nextDate: string) => {
+    if (!nextDate) return;
+    setSelectedDate(nextDate);
+    setNewTodoDrafts({});
+  };
 
   const todayTasks = useMemo(
     () => state.tasks.filter((task) => !task.deleted && task.due === t),
@@ -114,13 +127,14 @@ export const HomeView: React.FC = () => {
   const hs = state.habitScore;
   const homeScoreRec = hs.records[t] || emptyScoreRecord(t, hs.rules);
   const homeDayScore = hs.records[t]?.scoreSnapshot || calcDayScore(homeScoreRec, hs.rules.weights, hs.rules, t, hs.records);
-  const homeGlobal = useMemo(() => calcScoreGlobalStats(hs, t), [hs, t]);
+  const homeGlobal = useMemo(() => calcScoreGlobalStats(hs, todayStr), [hs, todayStr]);
   const dueHygieneReminders = useMemo(() => {
+    if (!isToday) return [];
     const ev = evalFreqHygiene(t, hs.records[t], hs.records, hs.rules.weights);
     return FREQ_HYGIENE_RULES.map((rule) => ({ rule, info: ev.details[rule.field] })).filter(
       ({ info }) => info && info.needsReminder && !info.doneToday,
     );
-  }, [hs.records, hs.rules.weights, t]);
+  }, [hs.records, hs.rules.weights, isToday, t]);
 
   const todoSlots = useMemo(() => {
     const list = openTasks.slice(0, 7);
@@ -151,26 +165,78 @@ export const HomeView: React.FC = () => {
     };
     saveTask(created);
     setNewTodoDrafts((prev) => ({ ...prev, [slotIdx]: '' }));
-    toast('已加入今日待办');
+    toast(isToday ? '已加入今日待办' : `已加入 ${formatDate(t)} 待办`);
   };
 
   const doneCount = todayTasks.filter((task) => task.done).length;
 
   return (
     <div className="max-w-[960px] mx-auto">
-      {/* Toolbar */}
+      {/* Toolbar with Date Switcher */}
       <div className="no-print flex flex-wrap items-center justify-between gap-3 mb-4">
-        <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--muted)] tabular-nums">
-          <span className="font-medium text-[var(--ink)]">{formatDate(t, true)}</span>
-          <span aria-hidden="true">·</span>
-          <span>{weekday(t)}</span>
-          <span aria-hidden="true">·</span>
-          <span>
-            {doneCount} / {todayTasks.length} 已完成
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>{openTasks.length} 件待办</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center rounded-lg border border-[var(--line)] bg-[var(--surface-strong)] overflow-hidden">
+            <button
+              type="button"
+              aria-label="前一天"
+              onClick={() => jumpDate(addDays(t, -1))}
+              className="px-2.5 py-1.5 text-[var(--soft-ink)] hover:bg-[var(--surface-subtle)] transition-colors"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <input
+              type="date"
+              aria-label="选择日期"
+              value={t}
+              onChange={(e) => jumpDate(e.target.value)}
+              className="bg-transparent px-2 py-1.5 text-xs font-mono-num text-[var(--ink)] focus:outline-none"
+            />
+            <button
+              type="button"
+              aria-label="后一天"
+              onClick={() => jumpDate(addDays(t, 1))}
+              className="px-2.5 py-1.5 text-[var(--soft-ink)] hover:bg-[var(--surface-subtle)] transition-colors"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[var(--surface-subtle)] border border-[var(--line)]">
+            <button
+              type="button"
+              onClick={() => jumpDate(todayStr)}
+              className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                isToday
+                  ? 'bg-[var(--surface-strong)] text-[var(--ink)] shadow-2xs'
+                  : 'text-[var(--muted)] hover:text-[var(--ink)]'
+              }`}
+            >
+              今天
+            </button>
+            <button
+              type="button"
+              onClick={() => jumpDate(tomorrowStr)}
+              className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                isTomorrow
+                  ? 'bg-[var(--surface-strong)] text-[var(--ink)] shadow-2xs'
+                  : 'text-[var(--muted)] hover:text-[var(--ink)]'
+              }`}
+            >
+              明天
+            </button>
+          </div>
+
+          <div className="hidden sm:flex items-center gap-2 text-xs text-[var(--muted)] tabular-nums ml-1">
+            <span>{weekday(t)}</span>
+            <span aria-hidden="true">·</span>
+            <span>
+              {doneCount} / {todayTasks.length} 已完成
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>{openTasks.length} 件待办</span>
+          </div>
         </div>
+
         <button
           type="button"
           onClick={() => window.print()}
@@ -243,7 +309,7 @@ export const HomeView: React.FC = () => {
 
         {/* Main 2-column body */}
         <div className="grid grid-cols-1 md:grid-cols-[1.06fr_1fr] gap-7 items-stretch">
-          {/* Left: 8 Time Blocks */}
+          {/* Left: 5 Workday Time Blocks */}
           <section className="flex flex-col">
             <div className="flex items-center gap-2 mb-2.5">
               <span className="w-2 h-2 bg-[var(--paper-accent)] shrink-0" />
@@ -254,9 +320,9 @@ export const HomeView: React.FC = () => {
             </div>
 
             <div className="flex-1 flex flex-col">
-              {TIME_BLOCKS.map(([start, end, hint]) => {
-                const from = minutesOf(start);
-                const to = minutesOf(end);
+              {TIME_BLOCKS.map((block) => {
+                const from = minutesOf(block.start);
+                const to = minutesOf(block.end);
                 const items = [
                   ...todayTasks
                     .filter((task) => task.time && minutesOf(task.time) >= from && minutesOf(task.time) < to)
@@ -268,20 +334,16 @@ export const HomeView: React.FC = () => {
 
                 return (
                   <div
-                    key={start}
-                    onClick={() => setEditingTask({ due: t, time: start })}
-                    title={`点击添加 ${start}–${end} 的安排`}
-                    className="group flex-1 grid grid-cols-[74px_1fr] gap-2 items-start min-h-[38px] py-1 px-1 border-b border-dashed border-[var(--paper-line)] hover:bg-[var(--paper-accent-soft)] cursor-pointer transition-colors"
+                    key={block.id}
+                    onClick={() => setEditingTask({ due: t, time: block.defaultTime })}
+                    title={`点击添加「${block.label}」的安排`}
+                    className="group flex-1 grid grid-cols-[78px_1fr] gap-2.5 items-start min-h-[68px] py-2 px-1.5 border-b border-dashed border-[var(--paper-line)] hover:bg-[var(--paper-accent-soft)] cursor-pointer transition-colors"
                   >
-                    <div className="pt-0.5 text-[11px] font-mono-num text-[var(--paper-muted)] leading-snug">
-                      <div>
-                        {start}–{end}
+                    <div className="pt-0.5 leading-snug">
+                      <div className="text-xs font-semibold text-[var(--paper-ink)]">{block.label}</div>
+                      <div className="text-[10px] font-mono-num text-[var(--paper-muted)] mt-0.5">
+                        {block.rangeText}
                       </div>
-                      {hint && (
-                        <div className="text-[10px] text-[var(--paper-accent)] font-sans mt-0.5">
-                          {hint}
-                        </div>
-                      )}
                     </div>
                     <div className="space-y-1 min-w-0">
                       {items.length > 0 ? (
@@ -433,7 +495,7 @@ export const HomeView: React.FC = () => {
               {todoSlots.map((task, idx) =>
                 task ? (
                   <div
-                    key={task.id}
+                    key={`${t}-${task.id}`}
                     className="group grid grid-cols-[18px_1fr_22px] gap-2 items-center py-1.5 border-b border-dashed border-[var(--paper-line)]"
                   >
                     <button

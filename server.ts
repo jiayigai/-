@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
+import { createMarketService } from './server/marketService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -24,6 +25,7 @@ const OBSIDIAN_FALLBACK_DIR = path.join(DATA_DIR, 'obsidian-export');
 const MAX_BACKUPS = 30;
 const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MIN_PASSPHRASE_LEN = 8;
+const marketService = createMarketService(DATA_DIR);
 
 // Signing secret for Bearer tokens: env override or per-process cryptographic fallback
 const SESSION_SECRET =
@@ -1560,6 +1562,111 @@ async function startServer() {
     } catch (err) {
       console.error('POST /api/liubai/obsidian-sync failed:', err);
       res.status(500).json({ error: '写入 Obsidian 笔记失败，请检查目录权限' });
+    }
+  });
+
+  // ========== INTEGRATED MARKET WATCH ROUTES (WORKBENCH) ==========
+
+  app.get('/api/market/quotes', async (req, res) => {
+    try {
+      const force = req.query.refresh === '1' || req.query.refresh === 'true';
+      const data = await marketService.fetchLiveQuotesAndIndicators(force);
+      res.json({ ok: true, ...data });
+    } catch (err) {
+      console.error('GET /api/market/quotes failed:', err);
+      res.status(500).json({ error: '拉取实时行情失败，请稍后重试' });
+    }
+  });
+
+  app.get('/api/market/state', requireSyncAuth, async (_req, res) => {
+    try {
+      const statePayload = await marketService.getServerState();
+      res.json({ ok: true, ...statePayload });
+    } catch (err) {
+      console.error('GET /api/market/state failed:', err);
+      res.status(500).json({ error: '读取服务器看盘状态失败' });
+    }
+  });
+
+  app.post('/api/market/team/auto-scan', requireSyncAuth, async (req, res) => {
+    try {
+      const commit = Boolean(req.body?.save);
+      const result = await marketService.runAutoScanAndSave(commit);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      console.error('POST /api/market/team/auto-scan failed:', err);
+      res.status(500).json({ error: '自动扫描核心ETF失败，请检查服务器网络' });
+    }
+  });
+
+  app.post('/api/market/team/add', requireSyncAuth, async (req, res) => {
+    try {
+      const rawDeltas = req.body?.deltas;
+      if (!isPlainObject(rawDeltas)) {
+        res.status(400).json({ error: '增量数据格式无效' });
+        return;
+      }
+      const deltas: Record<string, number> = {};
+      for (const [k, v] of Object.entries(rawDeltas)) {
+        const num = Number(v);
+        if (Number.isFinite(num) && num !== 0) deltas[k] = num;
+      }
+      if (Object.keys(deltas).length === 0) {
+        res.status(400).json({ error: '请至少录入一项非零增量' });
+        return;
+      }
+      const result = await marketService.applyTeamDeltas(deltas);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      console.error('POST /api/market/team/add failed:', err);
+      res.status(500).json({ error: '保存国家队指数增量失败' });
+    }
+  });
+
+  app.put('/api/market/team/state', requireSyncAuth, async (req, res) => {
+    try {
+      const next = req.body?.teamState;
+      if (!isPlainObject(next) || !isPlainObject(next.indices)) {
+        res.status(400).json({ error: '国家队基线配置格式无效' });
+        return;
+      }
+      const saved = await marketService.updateTeamStateFull(next as unknown as Parameters<typeof marketService.updateTeamStateFull>[0]);
+      res.json({ ok: true, teamState: saved });
+    } catch (err) {
+      console.error('PUT /api/market/team/state failed:', err);
+      res.status(500).json({ error: '更新国家队基线配置失败' });
+    }
+  });
+
+  app.post('/api/market/portfolio/buy', requireSyncAuth, async (req, res) => {
+    try {
+      const targetName = typeof req.body?.targetName === 'string' ? req.body.targetName.trim() : '';
+      const action = req.body?.action === 'undo' ? -1 : 1;
+      if (!targetName) {
+        res.status(400).json({ error: '请指定标的' });
+        return;
+      }
+      const portfolio = await marketService.stepPortfolioBuy(targetName, action);
+      res.json({ ok: true, portfolio });
+    } catch (err) {
+      console.error('POST /api/market/portfolio/buy failed:', err);
+      res.status(400).json({ error: err instanceof Error ? err.message : '登记买入批次失败' });
+    }
+  });
+
+  app.post('/api/market/portfolio/dividend', requireSyncAuth, async (req, res) => {
+    try {
+      const raw = req.body?.dividendYield;
+      const val = raw === null || raw === '' || raw === undefined ? null : Number(raw);
+      if (val !== null && (!Number.isFinite(val) || val < 0 || val > 50)) {
+        res.status(400).json({ error: '股息率数值无效' });
+        return;
+      }
+      const portfolio = await marketService.updateDividendYield(val);
+      res.json({ ok: true, portfolio });
+    } catch (err) {
+      console.error('POST /api/market/portfolio/dividend failed:', err);
+      res.status(500).json({ error: '保存红利低波100股息率失败' });
     }
   });
 

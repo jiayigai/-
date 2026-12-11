@@ -9,7 +9,6 @@ import {
   Coffee,
   Grid2x2,
   Home,
-  LayoutList,
   LogIn,
   Menu,
   RefreshCw,
@@ -17,13 +16,14 @@ import {
   Server,
   Settings,
   ShoppingBag,
+  TrendingUp,
   X,
 } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { WorkbenchProvider, useWorkbench } from './context/WorkbenchContext';
 import type { NavPageId } from './types/workbench';
 import { HomeView } from './views/HomeView';
-import { PlanView } from './views/PlanView';
+import { MarketWatchView } from './views/MarketWatchView';
 import { TasksView } from './views/TasksView';
 import { QuadrantsView } from './views/QuadrantsView';
 import { CalendarView } from './views/CalendarView';
@@ -46,7 +46,7 @@ interface NavItemDef {
 
 const NAV_ITEMS: NavItemDef[] = [
   { id: 'home', label: '今日首页', shortLabel: '首页', icon: Home },
-  { id: 'plan', label: '日计划', shortLabel: '计划', icon: LayoutList },
+  { id: 'market', label: '看盘监控', shortLabel: '看盘', icon: TrendingUp },
   { id: 'tasks', label: '待办清单', shortLabel: '待办', icon: CheckSquare },
   { id: 'quadrants', label: '四象限', shortLabel: '象限', icon: Grid2x2 },
   { id: 'calendar', label: '日历规划', shortLabel: '日历', icon: Calendar },
@@ -57,7 +57,7 @@ const NAV_ITEMS: NavItemDef[] = [
   { id: 'settings', label: '同步设置', shortLabel: '设置', icon: Settings },
 ];
 
-const MOBILE_PRIMARY_IDS: NavPageId[] = ['home', 'tasks', 'score', 'shopping'];
+const MOBILE_PRIMARY_IDS: NavPageId[] = ['home', 'market', 'tasks', 'score'];
 
 const WorkbenchShell: React.FC = () => {
   const {
@@ -91,8 +91,8 @@ const WorkbenchShell: React.FC = () => {
     switch (page) {
       case 'home':
         return <HomeView />;
-      case 'plan':
-        return <PlanView />;
+      case 'market':
+        return <MarketWatchView />;
       case 'tasks':
         return <TasksView />;
       case 'quadrants':

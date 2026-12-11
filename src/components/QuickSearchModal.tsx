@@ -4,8 +4,8 @@ import { useWorkbench } from '../context/WorkbenchContext';
 import type { NavPageId } from '../types/workbench';
 
 const PAGE_ENTRIES: Array<{ id: NavPageId; title: string; subtitle: string; keywords: string }> = [
-  { id: 'home', title: '今日首页 · 日计划表', subtitle: '三件要事、8个时间块、备忘录、打印A4', keywords: 'home daily sheet print 备忘录 时间块' },
-  { id: 'plan', title: '日计划 · 早中晚三栏', subtitle: '按上午/下午/晚上拖拽编排行动项', keywords: 'plan morning afternoon evening 早中晚' },
+  { id: 'home', title: '今日首页 · 每日计划表', subtitle: '日期切换、5段时间块、三件要事、备忘录与打印A4', keywords: 'home daily sheet print 备忘录 时间块 明日计划' },
+  { id: 'market', title: '看盘监控 · 国家队与20万买点', subtitle: '实时行情、7标的均线偏离、买点登记与国家队ETF扫描', keywords: 'market watch etf 国家队 看盘 买点 标普 恒生科技 沪深300' },
   { id: 'tasks', title: '待办清单', subtitle: '筛选、标签、子任务与回收站', keywords: 'tasks todo list 待办 任务' },
   { id: 'quadrants', title: '四象限矩阵', subtitle: '重要紧急艾森豪威尔决策看板', keywords: 'quadrants matrix 象限 紧急 重要' },
   { id: 'calendar', title: '日历与长期计划', subtitle: '月历网格、日程安排与跨天长期计划条', keywords: 'calendar events long plans 日历 日程' },
