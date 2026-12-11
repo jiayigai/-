@@ -929,9 +929,28 @@ async function startServer() {
     }
   };
 
+  wss.on('error', (err) => {
+    console.error('[Workbench WSS Error]', err);
+  });
+  liubaiWss.on('error', (err) => {
+    console.error('[Liubai WSS Error]', err);
+  });
+  httpServer.on('clientError', (err, socket) => {
+    if ((err as NodeJS.ErrnoException)?.code === 'ECONNRESET' || !socket.writable) return;
+    socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+  });
+
   // Handle WebSocket upgrade for /ws/sync (workbench) and /ws/liubai (standalone Liubai)
   httpServer.on('upgrade', (req, socket, head) => {
-    const pathname = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`).pathname;
+    socket.on('error', () => undefined);
+    let pathname = '/';
+    try {
+      const safeHost = typeof req.headers.host === 'string' && req.headers.host ? req.headers.host : 'localhost';
+      pathname = new URL(req.url || '/', `http://${safeHost}`).pathname;
+    } catch {
+      socket.destroy();
+      return;
+    }
     if (pathname === '/ws/sync') {
       wss.handleUpgrade(req, socket, head, (ws) => {
         wss.emit('connection', ws, req);
@@ -942,12 +961,20 @@ async function startServer() {
       liubaiWss.handleUpgrade(req, socket, head, (ws) => {
         liubaiWss.emit('connection', ws, req);
       });
+      return;
+    }
+    if (IS_PROD) {
+      socket.destroy();
     }
   });
 
   wss.on('connection', (ws) => {
     const meta: AuthSocketMeta = { authenticated: false, clientId: '', isAlive: true };
     socketMeta.set(ws, meta);
+
+    ws.on('error', (err) => {
+      console.error('[Workbench WS Client Error]', err.message);
+    });
 
     const authTimeout = setTimeout(() => {
       if (!meta.authenticated && ws.readyState === WebSocket.OPEN) {
@@ -1039,6 +1066,10 @@ async function startServer() {
   liubaiWss.on('connection', (ws) => {
     const meta: AuthSocketMeta = { authenticated: false, clientId: '', isAlive: true };
     liubaiSocketMeta.set(ws, meta);
+
+    ws.on('error', (err) => {
+      console.error('[Liubai WS Client Error]', err.message);
+    });
 
     const authTimeout = setTimeout(() => {
       if (!meta.authenticated && ws.readyState === WebSocket.OPEN) {
@@ -1539,33 +1570,57 @@ async function startServer() {
 
   // ========== FRONTEND SERVING (DEV VITE MIDDLEWARE / PROD DIST) ==========
 
+  const STATIC_ASSET_EXT_RE = /\.(?:js|mjs|cjs|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot|json|webmanifest|txt|xml)$/i;
+
   const serveStaticDist = () => {
     const distDir = path.resolve(__dirname, 'dist');
     const indexPath = path.join(distDir, 'index.html');
 
     const sendAppHtml = async (_req: Request, res: Response) => {
-      res.setHeader('Cache-Control', 'no-store');
-      if (APP_MODE === 'liubai') {
-        try {
-          const html = await fs.readFile(indexPath, 'utf8');
-          res
-            .type('text/html')
-            .send(html.replace('<head>', '<head><script>window.__APP_MODE__="liubai";</script>'));
-          return;
-        } catch {
-          // fall through to sendFile
-        }
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      try {
+        const html = await fs.readFile(indexPath, 'utf8');
+        const body =
+          APP_MODE === 'liubai'
+            ? html.replace('<head>', '<head><script>window.__APP_MODE__="liubai";</script>')
+            : html;
+        res.type('text/html; charset=utf-8').send(body);
+      } catch (err) {
+        console.error('[serveStaticDist] Failed to read dist/index.html:', err);
+        res.status(503).type('text/plain; charset=utf-8').send('前端构建文件缺失，请在服务器运行 npm run build');
       }
-      res.sendFile(indexPath);
     };
 
-    if (APP_MODE === 'liubai') {
-      app.get('/', (req, res) => {
-        void sendAppHtml(req, res);
-      });
-    }
-    app.use(express.static(distDir, { index: APP_MODE === 'liubai' ? false : 'index.html' }));
+    app.get('/', (req, res) => {
+      void sendAppHtml(req, res);
+    });
+
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders(res, filePath) {
+          const base = path.basename(filePath);
+          if (
+            base === 'index.html' ||
+            base === 'sw.js' ||
+            base === 'registerSW.js' ||
+            base === 'manifest.webmanifest' ||
+            base === 'liubai-manifest.json'
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      }),
+    );
+
     app.get('*', (req, res) => {
+      if (req.path.startsWith('/assets/') || STATIC_ASSET_EXT_RE.test(req.path)) {
+        res.status(404).type('text/plain; charset=utf-8').send('Not Found');
+        return;
+      }
       void sendAppHtml(req, res);
     });
   };
@@ -1641,9 +1696,31 @@ export class ErrorOverlay extends HTMLElement {}
     }
   }
 
+  // Global Express error middleware (e.g. malformed JSON body)
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('[Express Error]', err);
+    if (res.headersSent) return;
+    res.status(400).json({ error: '请求格式错误或服务器内部异常' });
+  });
+
+  httpServer.on('error', (err) => {
+    console.error('[Shiguang Sync Server] Fatal listen error:', err);
+    process.exit(1);
+  });
+
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`[Shiguang Sync Server] listening on http://0.0.0.0:${PORT} (${IS_PROD ? 'production' : 'development'})`);
+    console.log(
+      `[Shiguang Sync Server] listening on http://0.0.0.0:${PORT} (mode=${APP_MODE}, env=${IS_PROD ? 'production' : 'development'})`,
+    );
   });
 }
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[Shiguang Sync Server] Unhandled Rejection:', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[Shiguang Sync Server] Uncaught Exception:', err);
+});
 
 void startServer();
