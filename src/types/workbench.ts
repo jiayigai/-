@@ -66,6 +66,7 @@ export interface TaskItem {
   focusMinutes: number;
   recurrenceSourceId?: string;
   recurrenceDate?: string;
+  rolledOverFrom?: string;
 }
 
 export interface PlanItem {

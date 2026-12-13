@@ -59,7 +59,7 @@ export const CalendarView: React.FC = () => {
     () =>
       state.events
         .filter((e) => e.date === selectedDate)
-        .sort((a, b) => (a.start || '').localeCompare(b.start || '')),
+        .sort((a, b) => (a.start || a.end || '99:99').localeCompare(b.start || b.end || '99:99')),
     [state.events, selectedDate],
   );
   const selectedTasks = useMemo(
@@ -208,7 +208,11 @@ export const CalendarView: React.FC = () => {
                         }}
                         className={`truncate rounded px-1 py-0.5 text-[10px] ${EVENT_BG[ev.color]}`}
                       >
-                        <span className="hidden sm:inline font-mono-num mr-1">{ev.start}</span>
+                        {(ev.start || ev.end) && (
+                          <span className="hidden sm:inline font-mono-num mr-1">
+                            {ev.start ? ev.start : `止${ev.end}`}
+                          </span>
+                        )}
                         {ev.title}
                       </div>
                     ))}
@@ -349,8 +353,13 @@ export const CalendarView: React.FC = () => {
                       </button>
                     </div>
                     <p className="text-[11px] text-[var(--muted)] mt-1 font-mono-num">
-                      {ev.start || '全天'}
-                      {ev.end ? ` – ${ev.end}` : ''}
+                      {ev.start && ev.end
+                        ? `${ev.start} – ${ev.end}`
+                        : ev.start
+                          ? ev.start
+                          : ev.end
+                            ? `截止 ${ev.end}`
+                            : '全天'}
                       {ev.note ? ` · ${ev.note}` : ''}
                     </p>
                   </div>
@@ -384,11 +393,19 @@ export const CalendarView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setEditingTask(t)}
-                      className={`flex-1 text-left text-xs truncate ${
+                      className={`flex-1 text-left text-xs truncate inline-flex items-center gap-1.5 min-w-0 ${
                         t.done ? 'line-through text-[var(--muted)]' : 'text-[var(--ink)]'
                       }`}
                     >
-                      {t.title}
+                      {!t.done && t.rolledOverFrom && (
+                        <span
+                          title={`未完成自动顺延（原定 ${t.rolledOverFrom}）`}
+                          className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-[var(--danger)] text-white text-[9px] font-bold shrink-0"
+                        >
+                          !
+                        </span>
+                      )}
+                      <span className="truncate">{t.title}</span>
                     </button>
                     <span className="font-mono-num text-[11px] text-[var(--muted)]">{t.time}</span>
                   </div>

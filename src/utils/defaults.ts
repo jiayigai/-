@@ -398,6 +398,11 @@ export const DEFAULT_SHOPPING_TUPLES: Array<[string, string, string, boolean]> =
   ['远程关灯器', '其他', '居家便利', false],
   ['高标遮阳伞', '其他', '户外防晒', false],
   ['便携风扇', '其他', '随身降温', false],
+  ['哑铃', '其他', '力量健身器材', true],
+  ['德训鞋', '其他', '日常百搭鞋履', false],
+  ['鞋子收纳袋', '日用护理与健康事项', '鞋履收纳防尘', false],
+  ['除臭喷雾', '日用护理与健康事项', '鞋履除味护理', false],
+  ['发膜', '日用护理与健康事项', '头发护理', false],
 ];
 
 export function defaultShoppingList(): ShoppingItem[] {
@@ -1349,6 +1354,9 @@ export function normalizeState(parsed: Partial<WorkbenchState>): WorkbenchState 
             focusMinutes: Math.max(0, Math.min(100000, Number(t.focusMinutes) || 0)),
             ...(t.recurrenceSourceId ? { recurrenceSourceId: String(t.recurrenceSourceId).slice(0, 128) } : {}),
             ...(t.recurrenceDate ? { recurrenceDate: String(t.recurrenceDate).slice(0, 10) } : {}),
+            ...(t.rolledOverFrom && /^\d{4}-\d{2}-\d{2}$/.test(String(t.rolledOverFrom))
+              ? { rolledOverFrom: String(t.rolledOverFrom).slice(0, 10) }
+              : {}),
           };
         })
     : defaults.tasks;

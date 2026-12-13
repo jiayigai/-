@@ -108,6 +108,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({ initial, onSave, onClose }
       focusMinutes: initial?.focusMinutes ?? 0,
       ...(initial?.recurrenceSourceId ? { recurrenceSourceId: initial.recurrenceSourceId } : {}),
       ...(initial?.recurrenceDate ? { recurrenceDate: initial.recurrenceDate } : {}),
+      ...(initial?.rolledOverFrom && (!due || due <= today()) ? { rolledOverFrom: initial.rolledOverFrom } : {}),
     };
     onSave(task);
     onClose();
@@ -290,8 +291,8 @@ export const EventModal: React.FC<EventModalProps> = ({ initial, defaultDate, on
   const isEdit = Boolean(initial?.id);
   const [title, setTitle] = useState(initial?.title || '');
   const [date, setDate] = useState(initial?.date || defaultDate || today());
-  const [start, setStart] = useState(initial?.start || '09:00');
-  const [end, setEnd] = useState(initial?.end || '10:00');
+  const [start, setStart] = useState(initial?.start || '');
+  const [end, setEnd] = useState(initial?.end || '');
   const [color, setColor] = useState<AccentKey>(initial?.color || 'rose');
   const [note, setNote] = useState(initial?.note || '');
 
@@ -302,8 +303,8 @@ export const EventModal: React.FC<EventModalProps> = ({ initial, defaultDate, on
       id: initial?.id || uid(),
       title: title.trim(),
       date,
-      start,
-      end,
+      start: start.trim(),
+      end: end.trim(),
       color,
       note: note.trim(),
     });
@@ -337,7 +338,18 @@ export const EventModal: React.FC<EventModalProps> = ({ initial, defaultDate, on
             />
           </div>
           <div>
-            <label className="block text-xs text-[var(--soft-ink)] mb-1.5">开始时间</label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-xs text-[var(--soft-ink)]">开始时间（选填）</label>
+              {start && (
+                <button
+                  type="button"
+                  onClick={() => setStart('')}
+                  className="text-[11px] text-[var(--muted)] hover:text-[var(--ink)]"
+                >
+                  清空
+                </button>
+              )}
+            </div>
             <input
               type="time"
               value={start}
@@ -346,7 +358,18 @@ export const EventModal: React.FC<EventModalProps> = ({ initial, defaultDate, on
             />
           </div>
           <div>
-            <label className="block text-xs text-[var(--soft-ink)] mb-1.5">结束时间</label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-xs text-[var(--soft-ink)]">截止时间（选填）</label>
+              {end && (
+                <button
+                  type="button"
+                  onClick={() => setEnd('')}
+                  className="text-[11px] text-[var(--muted)] hover:text-[var(--ink)]"
+                >
+                  清空
+                </button>
+              )}
+            </div>
             <input
               type="time"
               value={end}
@@ -354,6 +377,9 @@ export const EventModal: React.FC<EventModalProps> = ({ initial, defaultDate, on
               className="w-full rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-2 text-sm tabular-nums text-[var(--ink)]"
             />
           </div>
+          <p className="sm:col-span-2 -mt-1.5 text-[11px] text-[var(--muted)]">
+            默认不填时间（全天），可只选开始时间或截止时间，点击即可直接设置。
+          </p>
           <div className="sm:col-span-2">
             <label className="block text-xs text-[var(--soft-ink)] mb-1.5">色系标记</label>
             <select

@@ -55,6 +55,9 @@ export const SettingsView: React.FC = () => {
     serverConnectedDevices,
     serverRevision,
     serverBackups,
+    syncServerUrl,
+    hasPendingServerChanges,
+    updateSyncServerUrl,
     setupServerPassphrase,
     connectServerSync,
     disconnectServerSync,
@@ -80,6 +83,7 @@ export const SettingsView: React.FC = () => {
   const [serverPassphrase, setServerPassphrase] = useState('');
   const [serverPassphraseConfirm, setServerPassphraseConfirm] = useState('');
   const [serverConnectMode, setServerConnectMode] = useState<'merge' | 'pull' | 'push'>('merge');
+  const [serverUrlDraft, setServerUrlDraft] = useState(syncServerUrl);
   const [serverBusy, setServerBusy] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -267,9 +271,44 @@ export const SettingsView: React.FC = () => {
           )}
         </div>
 
+        {/* Server Endpoint Configuration (for APK or cross-origin offline-first sync) */}
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setServerBusy(true);
+            try {
+              await updateSyncServerUrl(serverUrlDraft);
+            } finally {
+              setServerBusy(false);
+            }
+          }}
+          className="rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2.5 flex flex-wrap items-center gap-2"
+        >
+          <span className="text-xs font-medium text-[var(--soft-ink)] whitespace-nowrap">同步服务器地址</span>
+          <input
+            type="url"
+            value={serverUrlDraft}
+            onChange={(e) => setServerUrlDraft(e.target.value)}
+            placeholder="网页端留空即当前网址；APK 默认 http://123.56.158.86:3000"
+            className="flex-1 min-w-[200px] min-h-[34px] rounded-lg border border-[var(--line)] bg-[var(--surface-strong)] px-2.5 py-1.5 text-xs font-mono-num text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
+          />
+          <button
+            type="submit"
+            disabled={serverBusy}
+            className="min-h-[34px] px-3 py-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface-strong)] text-xs font-medium text-[var(--ink)] hover:bg-[var(--surface-subtle)] whitespace-nowrap disabled:opacity-50"
+          >
+            保存并检测
+          </button>
+          {hasPendingServerChanges && (
+            <span className="w-full text-[11px] text-[var(--accent-deep)]">
+              本机有离线改动待同步，联网并解锁同步后将自动安全合并上传（备忘录、待办、日程、打分与清单离线均可正常使用）。
+            </span>
+          )}
+        </form>
+
         {!serverSyncAvailable && serverSyncState !== 'checking' && (
           <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2.5 text-xs text-[var(--muted)] leading-relaxed">
-            未检测到同步后端服务（当前为纯静态页面）。将本项目按 <span className="font-mono-num text-[var(--ink)]">DEPLOY.md</span> 部署到您的服务器后，此处即可直接输入口令开启实时同步。
+            当前处于离线状态或暂未连上同步服务器，所有备忘录、待办、日程、习惯打分与购物清单均已保存在本机，可照常离线打开编辑；恢复网络后将自动重连并同步。
           </div>
         )}
 

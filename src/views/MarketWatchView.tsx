@@ -25,9 +25,25 @@ import {
   type TeamPositionState,
 } from '../types/market';
 import { downloadFile } from '../utils/defaults';
+import { buildApiUrl } from '../utils/serverEndpoint';
 
 const LOCAL_TEAM_KEY = 'shiguang-market-team-v1';
 const LOCAL_PORTFOLIO_KEY = 'shiguang-market-portfolio-v1';
+const LOCAL_QUOTES_CACHE_KEY = 'shiguang-market-quotes-cache-v1';
+
+function loadCachedQuotes(): MarketQuotesPayload | null {
+  try {
+    const raw = localStorage.getItem(LOCAL_QUOTES_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<MarketQuotesPayload>;
+    if (parsed && Array.isArray(parsed.dayQuotes) && Array.isArray(parsed.morningQuotes) && parsed.indicators) {
+      return parsed as MarketQuotesPayload;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
 
 function loadLocalTeam(): TeamPositionState {
   try {
@@ -118,7 +134,7 @@ export const MarketWatchView: React.FC = () => {
     toast,
   } = useWorkbench();
 
-  const [quotes, setQuotes] = useState<MarketQuotesPayload | null>(null);
+  const [quotes, setQuotes] = useState<MarketQuotesPayload | null>(() => loadCachedQuotes());
   const [loadingQuotes, setLoadingQuotes] = useState(true);
   const [quotesError, setQuotesError] = useState<string | null>(null);
 
@@ -169,18 +185,29 @@ export const MarketWatchView: React.FC = () => {
     setLoadingQuotes(true);
     setQuotesError(null);
     try {
-      const res = await fetch(`/api/market/quotes${force ? '?refresh=1' : ''}`, { cache: 'no-store' });
+      const res = await fetch(buildApiUrl(`/api/market/quotes${force ? '?refresh=1' : ''}`), { cache: 'no-store' });
       const data = (await res.json()) as MarketQuotesPayload & { ok?: boolean; error?: string };
       if (!res.ok || !data.ok) {
         throw new Error(data.error || '拉取实时行情失败');
       }
       setQuotes(data);
+      try {
+        localStorage.setItem(LOCAL_QUOTES_CACHE_KEY, JSON.stringify(data));
+      } catch {
+        // ignore storage quota
+      }
       if (data.etfScan?.items && Object.keys(data.etfScan.items).length > 0) {
         setPreviewScanItems(data.etfScan.items);
       }
       if (force) toast('实时行情与均线指标已刷新');
     } catch (err) {
-      setQuotesError(err instanceof Error ? err.message : '行情接口暂不可用');
+      setQuotesError(
+        navigator.onLine
+          ? err instanceof Error
+            ? err.message
+            : '行情接口暂不可用'
+          : '当前处于离线模式，已展示最近一次缓存行情',
+      );
     } finally {
       setLoadingQuotes(false);
     }
@@ -193,7 +220,7 @@ export const MarketWatchView: React.FC = () => {
       return;
     }
     try {
-      const res = await fetch('/api/market/state', { headers, cache: 'no-store' });
+      const res = await fetch(buildApiUrl('/api/market/state'), { headers, cache: 'no-store' });
       if (!res.ok) return;
       const data = (await res.json()) as {
         ok?: boolean;
@@ -445,7 +472,7 @@ export const MarketWatchView: React.FC = () => {
     const headers = getServerAuthHeaders();
     if (headers.Authorization) {
       try {
-        const res = await fetch('/api/market/portfolio/buy', {
+        const res = await fetch(buildApiUrl('/api/market/portfolio/buy'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...headers },
           body: JSON.stringify({ targetName, action }),
@@ -475,7 +502,7 @@ export const MarketWatchView: React.FC = () => {
     const headers = getServerAuthHeaders();
     if (headers.Authorization) {
       try {
-        const res = await fetch('/api/market/portfolio/dividend', {
+        const res = await fetch(buildApiUrl('/api/market/portfolio/dividend'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...headers },
           body: JSON.stringify({ dividendYield: val }),
@@ -501,7 +528,7 @@ export const MarketWatchView: React.FC = () => {
     try {
       const headers = getServerAuthHeaders();
       if (headers.Authorization) {
-        const res = await fetch('/api/market/team/auto-scan', {
+        const res = await fetch(buildApiUrl('/api/market/team/auto-scan'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...headers },
           body: JSON.stringify({ save: commitToTeamState }),
@@ -580,7 +607,7 @@ export const MarketWatchView: React.FC = () => {
     const headers = getServerAuthHeaders();
     if (headers.Authorization) {
       try {
-        const res = await fetch('/api/market/team/add', {
+        const res = await fetch(buildApiUrl('/api/market/team/add'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...headers },
           body: JSON.stringify({ deltas }),
@@ -755,15 +782,16 @@ export const MarketWatchView: React.FC = () => {
           </div>
         </div>
 
-        {quotesError ? (
-          <div className="text-xs text-[var(--danger)] py-2">{quotesError}</div>
-        ) : loadingQuotes && !quotes ? (
+        {quotesError && (
+          <div className="text-xs text-[var(--muted)] pb-2">{quotesError}</div>
+        )}
+        {loadingQuotes && !quotes ? (
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
             {Array.from({ length: 7 }).map((_, i) => (
               <div key={i} className="h-[62px] rounded-lg border border-[var(--line)] bg-[var(--surface-strong)] animate-pulse" />
             ))}
           </div>
-        ) : (
+        ) : quotes ? (
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
             {visibleQuotes.map((q) => (
               <div
@@ -781,7 +809,7 @@ export const MarketWatchView: React.FC = () => {
               </div>
             ))}
           </div>
-        )}
+        ) : null}
       </section>
 
       {/* ================= 看板二：20万定稿方案 7标的买点监控 (Primary Focal Anchor) ================= */}

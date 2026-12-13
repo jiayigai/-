@@ -1,4 +1,5 @@
 import type { WorkbenchState } from '../types/workbench';
+import { buildApiUrl, buildWsUrl } from './serverEndpoint';
 
 export interface ServerBackupMeta {
   id: string;
@@ -40,7 +41,7 @@ async function parseJsonSafe(res: Response): Promise<Record<string, unknown>> {
 
 export async function fetchServerSyncStatus(): Promise<ServerSyncStatusResponse | null> {
   try {
-    const res = await fetch('/api/sync/status', {
+    const res = await fetch(buildApiUrl('/api/sync/status'), {
       method: 'GET',
       cache: 'no-store',
     });
@@ -61,7 +62,7 @@ export async function fetchServerSyncStatus(): Promise<ServerSyncStatusResponse 
 }
 
 export async function setupServerSyncPassphrase(passphrase: string): Promise<{ token: string }> {
-  const res = await fetch('/api/sync/setup', {
+  const res = await fetch(buildApiUrl('/api/sync/setup'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ passphrase }),
@@ -80,7 +81,7 @@ export async function loginServerSync(passphrase: string): Promise<{
   updatedAt: string | null;
   connectedDevices: number;
 }> {
-  const res = await fetch('/api/sync/login', {
+  const res = await fetch(buildApiUrl('/api/sync/login'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ passphrase }),
@@ -99,7 +100,7 @@ export async function loginServerSync(passphrase: string): Promise<{
 }
 
 export async function fetchServerState(token: string): Promise<ServerStateResponse> {
-  const res = await fetch('/api/sync/state', {
+  const res = await fetch(buildApiUrl('/api/sync/state'), {
     method: 'GET',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -127,7 +128,7 @@ export async function pushServerState(
   clientId: string,
   options?: { forceBackup?: boolean; backupReason?: string },
 ): Promise<{ revision: number; updatedAt: string; backups: ServerBackupMeta[] }> {
-  const res = await fetch('/api/sync/state', {
+  const res = await fetch(buildApiUrl('/api/sync/state'), {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
@@ -155,7 +156,7 @@ export async function createServerSnapshotApi(
   token: string,
   reason?: string,
 ): Promise<{ backups: ServerBackupMeta[] }> {
-  const res = await fetch('/api/sync/backups/create', {
+  const res = await fetch(buildApiUrl('/api/sync/backups/create'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -176,7 +177,7 @@ export async function restoreServerSnapshotApi(
   token: string,
   backupId: string,
 ): Promise<{ revision: number; updatedAt: string; state: Partial<WorkbenchState>; backups: ServerBackupMeta[] }> {
-  const res = await fetch(`/api/sync/backups/${encodeURIComponent(backupId)}/restore`, {
+  const res = await fetch(buildApiUrl(`/api/sync/backups/${encodeURIComponent(backupId)}/restore`), {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -195,6 +196,5 @@ export async function restoreServerSnapshotApi(
 }
 
 export function buildSyncWebSocketUrl(): string {
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${protocol}//${window.location.host}/ws/sync`;
+  return buildWsUrl('/ws/sync');
 }

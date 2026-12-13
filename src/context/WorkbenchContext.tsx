@@ -96,6 +96,7 @@ import {
   setupServerSyncPassphrase,
   type ServerBackupMeta,
 } from '../utils/serverSyncClient';
+import { getSyncServerBaseUrl, saveSyncServerUrl } from '../utils/serverEndpoint';
 
 export type SyncStatus = 'local' | 'syncing' | 'synced' | 'offline' | 'error';
 export type ServerSyncState =
@@ -160,6 +161,9 @@ interface WorkbenchContextValue {
   serverConnectedDevices: number;
   serverRevision: number;
   serverBackups: ServerBackupMeta[];
+  syncServerUrl: string;
+  hasPendingServerChanges: boolean;
+  updateSyncServerUrl: (rawUrl: string) => Promise<boolean>;
   refreshServerSyncStatus: () => Promise<void>;
   setupServerPassphrase: (passphrase: string) => Promise<boolean>;
   connectServerSync: (passphrase: string, mode?: 'merge' | 'pull' | 'push') => Promise<boolean>;
@@ -228,6 +232,17 @@ interface WorkbenchContextValue {
 }
 
 const SYNCED_UID_KEY = 'morandi-synced-uid-v2';
+const SERVER_DIRTY_KEY = 'shiguang-server-dirty-v1';
+const SHOPPING_SEED_20261212_KEY = 'shiguang-shopping-seed-20261212';
+
+const REQUESTED_SHOPPING_ADDITIONS: Array<{ name: string; category: string; note: string; starred: boolean }> = [
+  { name: '哑铃', category: '其他', note: '力量健身器材', starred: true },
+  { name: '德训鞋', category: '其他', note: '日常百搭鞋履', starred: false },
+  { name: '支撑跑鞋', category: '其他', note: '运动装备', starred: true },
+  { name: '鞋子收纳袋', category: '日用护理与健康事项', note: '鞋履收纳防尘', starred: false },
+  { name: '除臭喷雾', category: '日用护理与健康事项', note: '鞋履除味护理', starred: false },
+  { name: '发膜', category: '日用护理与健康事项', note: '头发护理', starred: false },
+];
 
 const WorkbenchContext = createContext<WorkbenchContextValue | null>(null);
 
@@ -307,6 +322,14 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [serverConnectedDevices, setServerConnectedDevices] = useState(0);
   const [serverRevision, setServerRevision] = useState(0);
   const [serverBackups, setServerBackups] = useState<ServerBackupMeta[]>([]);
+  const [syncServerUrl, setSyncServerUrl] = useState<string>(() => getSyncServerBaseUrl());
+  const [hasPendingServerChanges, setHasPendingServerChanges] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SERVER_DIRTY_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const isOnline = useOnlineStatus();
 
   const recordAutoBackup = useCallback((snapshotState: WorkbenchState, reason: string) => {
@@ -328,6 +351,23 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const isRemoteServerUpdateRef = useRef(false);
   const serverClientIdRef = useRef<string>(`dev_${uid()}`);
   const scheduleServerPushRef = useRef<() => void>(() => undefined);
+  const serverDirtyRef = useRef<boolean>(hasPendingServerChanges);
+  const serverReconcilingRef = useRef<boolean>(false);
+  const serverRevisionRef = useRef<number>(0);
+  const serverSyncAvailableRef = useRef<boolean>(false);
+  serverRevisionRef.current = serverRevision;
+  serverSyncAvailableRef.current = serverSyncAvailable;
+
+  const setServerDirtySafe = useCallback((dirty: boolean) => {
+    serverDirtyRef.current = dirty;
+    setHasPendingServerChanges(dirty);
+    try {
+      if (dirty) localStorage.setItem(SERVER_DIRTY_KEY, '1');
+      else localStorage.removeItem(SERVER_DIRTY_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const serverSyncConnected = serverSyncState === 'connected' || serverSyncState === 'reconnecting';
 
@@ -342,11 +382,14 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     stateRef.current = next;
     saveLocalState(next);
     setState(next);
-    if (!isRemoteServerUpdateRef.current && serverTokenRef.current) {
-      scheduleServerPushRef.current();
+    if (!isRemoteServerUpdateRef.current) {
+      setServerDirtySafe(true);
+      if (serverTokenRef.current) {
+        scheduleServerPushRef.current();
+      }
     }
     return next;
-  }, []);
+  }, [setServerDirtySafe]);
 
   // Track which sharded Firestore docs exist so updates use updateDoc (preserving immutable createdAt/ownerId)
   const existingDocsRef = useRef<Set<string>>(new Set());
@@ -1584,7 +1627,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const token = serverTokenRef.current;
       if (!token) return;
       if (!navigator.onLine) {
-        setServerSyncError('当前处于离线状态，恢复网络后自动推送');
+        setServerSyncError('当前处于离线状态，已保存在本机，联网后自动同步');
         return;
       }
       try {
@@ -1595,6 +1638,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setServerRevision(res.revision);
         setServerBackups(res.backups);
         setServerSyncError(null);
+        setServerDirtySafe(false);
         setLastSyncedAt(res.updatedAt);
         if (!userRef.current) {
           setSyncStatus('synced');
@@ -1612,7 +1656,58 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       }
     },
-    [closeServerSocketOnly, toast],
+    [closeServerSocketOnly, setServerDirtySafe, toast],
+  );
+
+  const reconcileServerSyncNow = useCallback(
+    async (silent = false) => {
+      const token = serverTokenRef.current;
+      if (!token || !navigator.onLine || serverReconcilingRef.current) return;
+      serverReconcilingRef.current = true;
+      const hadLocalDirty = serverDirtyRef.current;
+      try {
+        const remote = await fetchServerState(token);
+        setServerBackups(remote.backups);
+        setServerConnectedDevices(remote.connectedDevices);
+
+        if (remote.hasState && remote.state) {
+          const merged = mergeWorkbenchStates(stateRef.current, normalizeState(remote.state));
+          isRemoteServerUpdateRef.current = true;
+          try {
+            commitLocalState(() => merged);
+          } finally {
+            isRemoteServerUpdateRef.current = false;
+          }
+          const pushed = await pushServerState(token, merged, serverClientIdRef.current);
+          setServerRevision(pushed.revision);
+          setServerBackups(pushed.backups);
+          setLastSyncedAt(pushed.updatedAt);
+        } else {
+          const pushed = await pushServerState(token, stateRef.current, serverClientIdRef.current);
+          setServerRevision(pushed.revision);
+          setServerBackups(pushed.backups);
+          setLastSyncedAt(pushed.updatedAt);
+        }
+
+        setServerDirtySafe(false);
+        setServerSyncError(null);
+        if (!userRef.current) setSyncStatus('synced');
+        if (hadLocalDirty && !silent) {
+          toast('网络已恢复，离线改动已自动合并同步至服务器');
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '自动同步重试中';
+        if (msg.includes('401') || msg.includes('过期') || msg.includes('未授权')) {
+          serverTokenRef.current = null;
+          closeServerSocketOnly();
+          setServerSyncState('locked');
+          setServerSyncError('服务器同步会话已过期，请重新验证口令');
+        }
+      } finally {
+        serverReconcilingRef.current = false;
+      }
+    },
+    [closeServerSocketOnly, commitLocalState, setServerDirtySafe, toast],
   );
 
   const openServerWebSocket = useCallback(
@@ -1655,11 +1750,15 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           setServerSyncError(null);
           setServerConnectedDevices(Number(msg.connectedDevices) || 1);
           const srvRev = Number(msg.revision) || 0;
+          const prevKnownRev = serverRevisionRef.current;
           setServerRevision(srvRev);
           if (!userRef.current) {
             setSyncStatus('synced');
           }
           setLastSyncedAt(typeof msg.updatedAt === 'string' ? msg.updatedAt : new Date().toISOString());
+          if (serverDirtyRef.current || (prevKnownRev > 0 && srvRev !== prevKnownRev)) {
+            void reconcileServerSyncNow(false);
+          }
           return;
         }
         if (msg.type === 'presence') {
@@ -1670,6 +1769,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           setServerRevision(Number(msg.revision) || 0);
           setLastSyncedAt(typeof msg.updatedAt === 'string' ? msg.updatedAt : new Date().toISOString());
           setServerSyncError(null);
+          setServerDirtySafe(false);
           if (!userRef.current) setSyncStatus('synced');
           return;
         }
@@ -1680,6 +1780,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             Number(msg.revision) || 0,
             typeof msg.updatedAt === 'string' ? msg.updatedAt : null,
           );
+          setServerDirtySafe(false);
           return;
         }
         if (msg.type === 'error' && typeof msg.message === 'string') {
@@ -1711,17 +1812,21 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }, delay);
       };
     },
-    [applyRemoteServerState, closeServerSocketOnly],
+    [applyRemoteServerState, closeServerSocketOnly, reconcileServerSyncNow, setServerDirtySafe],
   );
 
   // Wire debounced real-time push whenever commitLocalState runs
   scheduleServerPushRef.current = () => {
     if (!serverTokenRef.current) return;
+    if (!navigator.onLine) {
+      setServerSyncError('当前处于离线状态，已保存在本机，联网后自动同步');
+      return;
+    }
     if (serverPushTimerRef.current) clearTimeout(serverPushTimerRef.current);
     serverPushTimerRef.current = setTimeout(() => {
       serverPushTimerRef.current = null;
       const token = serverTokenRef.current;
-      if (!token) return;
+      if (!token || !navigator.onLine) return;
       const ws = serverWsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
         try {
@@ -1745,7 +1850,9 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const info = await fetchServerSyncStatus();
     if (!info) {
       setServerSyncAvailable(false);
-      setServerSyncState('unavailable');
+      if (!serverTokenRef.current) {
+        setServerSyncState('unavailable');
+      }
       return;
     }
     setServerSyncAvailable(true);
@@ -1757,6 +1864,26 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, []);
 
+  const updateSyncServerUrl = useCallback(
+    async (rawUrl: string): Promise<boolean> => {
+      const saved = saveSyncServerUrl(rawUrl);
+      if (saved === null) {
+        toast('服务器地址格式无效，请输入 http:// 或 https:// 开头的地址（或留空使用当前地址）');
+        return false;
+      }
+      setSyncServerUrl(getSyncServerBaseUrl());
+      serverTokenRef.current = null;
+      closeServerSocketOnly();
+      setServerConnectedDevices(0);
+      setServerSyncState('checking');
+      setServerSyncError(null);
+      await refreshServerSyncStatus();
+      toast('已更新同步服务器地址并重新检测连接');
+      return true;
+    },
+    [closeServerSocketOnly, refreshServerSyncStatus, toast],
+  );
+
   // Probe self-hosted server sync availability on mount
   useEffect(() => {
     void refreshServerSyncStatus();
@@ -1766,14 +1893,20 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   }, [closeServerSocketOnly, refreshServerSyncStatus]);
 
-  // Reconcile server sync when device comes back online or foregrounded
+  // Auto-discover server & reconcile offline edits whenever internet returns or app foregrounds
   useEffect(() => {
     const reconcile = () => {
+      if (!navigator.onLine) return;
+      if (!serverSyncAvailableRef.current) {
+        void refreshServerSyncStatus();
+      }
       const token = serverTokenRef.current;
-      if (!token || !navigator.onLine) return;
+      if (!token) return;
       const ws = serverWsRef.current;
       if (!ws || ws.readyState === WebSocket.CLOSED) {
         openServerWebSocket(token);
+      } else if (serverDirtyRef.current) {
+        void reconcileServerSyncNow(false);
       }
     };
     const onVis = () => {
@@ -1781,11 +1914,96 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
     window.addEventListener('online', reconcile);
     document.addEventListener('visibilitychange', onVis);
+    const retryTimer = window.setInterval(() => {
+      if (!navigator.onLine) return;
+      if (!serverSyncAvailableRef.current) {
+        void refreshServerSyncStatus();
+        return;
+      }
+      const token = serverTokenRef.current;
+      if (!token) return;
+      const ws = serverWsRef.current;
+      if (!ws || ws.readyState === WebSocket.CLOSED) {
+        openServerWebSocket(token);
+      } else if (serverDirtyRef.current) {
+        void reconcileServerSyncNow(true);
+      }
+    }, 20_000);
     return () => {
       window.removeEventListener('online', reconcile);
       document.removeEventListener('visibilitychange', onVis);
+      window.clearInterval(retryTimer);
     };
-  }, [openServerWebSocket]);
+  }, [openServerWebSocket, reconcileServerSyncNow, refreshServerSyncStatus]);
+
+  // Auto-rollover unfinished tasks from previous days to today with an alert exclamation marker
+  useEffect(() => {
+    const cur = stateRef.current;
+    let movedCount = 0;
+    const nextTasks = cur.tasks.map((task) => {
+      if (
+        !task.deleted &&
+        !task.done &&
+        !task.recurrenceSourceId &&
+        task.due &&
+        /^\d{4}-\d{2}-\d{2}$/.test(task.due) &&
+        task.due < currentDay
+      ) {
+        movedCount += 1;
+        return {
+          ...task,
+          due: currentDay,
+          rolledOverFrom: task.rolledOverFrom || task.due,
+        };
+      }
+      return task;
+    });
+    if (movedCount > 0) {
+      commitLocalState((prev) => ({
+        ...prev,
+        tasks: nextTasks,
+        meta: { updatedAt: new Date().toISOString() },
+      }));
+      toast(`已将 ${movedCount} 条未完成待办自动顺延至今天`);
+    }
+  }, [currentDay, commitLocalState, toast]);
+
+  // One-time idempotent seed for requested shopping list items (no duplicates)
+  useEffect(() => {
+    try {
+      if (localStorage.getItem(SHOPPING_SEED_20261212_KEY) === '1') return;
+    } catch {
+      // continue
+    }
+    const existingNames = new Set(
+      stateRef.current.shoppingList.map((item) => item.name.trim().toLowerCase()),
+    );
+    const toAdd = REQUESTED_SHOPPING_ADDITIONS.filter(
+      (item) => !existingNames.has(item.name.trim().toLowerCase()),
+    );
+    if (toAdd.length > 0) {
+      commitLocalState((prev) => ({
+        ...prev,
+        shoppingList: [
+          ...prev.shoppingList,
+          ...toAdd.map((item) => ({
+            id: `shop_${uid()}`,
+            name: item.name,
+            category: item.category,
+            note: item.note,
+            starred: item.starred,
+            done: false,
+          })),
+        ],
+        meta: { updatedAt: new Date().toISOString() },
+      }));
+    }
+    try {
+      localStorage.setItem(SHOPPING_SEED_20261212_KEY, '1');
+    } catch {
+      // ignore
+    }
+  }, [commitLocalState]);
 
   const setupServerPassphrase = useCallback(
     async (passphrase: string): Promise<boolean> => {
@@ -1868,6 +2086,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           toast('已连接服务器并完成双向安全合并');
         }
 
+        setServerDirtySafe(false);
         openServerWebSocket(loginRes.token);
         return true;
       } catch (err) {
@@ -1879,7 +2098,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return false;
       }
     },
-    [applyRemoteServerState, commitLocalState, openServerWebSocket, recordAutoBackup, toast],
+    [applyRemoteServerState, commitLocalState, openServerWebSocket, recordAutoBackup, setServerDirtySafe, toast],
   );
 
   const disconnectServerSync = useCallback(() => {
@@ -3501,6 +3720,9 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       serverConnectedDevices,
       serverRevision,
       serverBackups,
+      syncServerUrl,
+      hasPendingServerChanges,
+      updateSyncServerUrl,
       refreshServerSyncStatus,
       setupServerPassphrase,
       connectServerSync,
@@ -3581,6 +3803,9 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       serverConnectedDevices,
       serverRevision,
       serverBackups,
+      syncServerUrl,
+      hasPendingServerChanges,
+      updateSyncServerUrl,
       refreshServerSyncStatus,
       setupServerPassphrase,
       connectServerSync,

@@ -1,7 +1,13 @@
 import { createRoot } from 'react-dom/client';
+import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import LiubaiApp from './liubai/LiubaiApp.tsx';
+import { isCapacitorNative } from './utils/serverEndpoint';
 import './index.css';
+
+if (typeof window !== 'undefined' && !isCapacitorNative() && 'serviceWorker' in navigator) {
+  registerSW({ immediate: true });
+}
 
 const isLiubaiRoute =
   typeof window !== 'undefined' &&

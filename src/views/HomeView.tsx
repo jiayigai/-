@@ -320,6 +320,24 @@ export const HomeView: React.FC = () => {
             </div>
 
             <div className="flex-1 flex flex-col">
+              {todayEvents.some((ev) => !ev.start && !ev.end) && (
+                <div className="py-2 px-1.5 border-b border-dashed border-[var(--paper-line)] space-y-1">
+                  <div className="text-[10px] font-medium text-[var(--paper-muted)]">全天日程</div>
+                  {todayEvents
+                    .filter((ev) => !ev.start && !ev.end)
+                    .map((ev) => (
+                      <div
+                        key={ev.id}
+                        onClick={() => setEditingEvent(ev)}
+                        className="flex items-center gap-1.5 text-xs rounded px-1 py-0.5 hover:bg-[var(--paper-accent-soft)] cursor-pointer"
+                      >
+                        <span className="w-1.5 h-1.5 rotate-45 bg-[var(--paper-accent)] shrink-0" />
+                        <span className="flex-1 truncate font-medium">{ev.title}</span>
+                        <span className="font-mono-num text-[10px] text-[var(--paper-muted)] shrink-0">全天</span>
+                      </div>
+                    ))}
+                </div>
+              )}
               {TIME_BLOCKS.map((block) => {
                 const from = minutesOf(block.start);
                 const to = minutesOf(block.end);
@@ -328,8 +346,11 @@ export const HomeView: React.FC = () => {
                     .filter((task) => task.time && minutesOf(task.time) >= from && minutesOf(task.time) < to)
                     .map((task) => ({ kind: 'task' as const, task, at: task.time })),
                   ...todayEvents
-                    .filter((ev) => ev.start && minutesOf(ev.start) >= from && minutesOf(ev.start) < to)
-                    .map((ev) => ({ kind: 'event' as const, ev, at: ev.start })),
+                    .filter((ev) => {
+                      const anchor = ev.start || ev.end;
+                      return Boolean(anchor) && minutesOf(anchor) >= from && minutesOf(anchor) < to;
+                    })
+                    .map((ev) => ({ kind: 'event' as const, ev, at: ev.start || ev.end })),
                 ].sort((a, b) => a.at.localeCompare(b.at));
 
                 return (
@@ -372,6 +393,14 @@ export const HomeView: React.FC = () => {
                               >
                                 {item.task.done && <Check className="w-2.5 h-2.5" />}
                               </button>
+                              {!item.task.done && item.task.rolledOverFrom && (
+                                <span
+                                  title={`未完成自动顺延（原定 ${item.task.rolledOverFrom}）`}
+                                  className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-[var(--danger)] text-white text-[9px] font-bold shrink-0"
+                                >
+                                  !
+                                </span>
+                              )}
                               <span
                                 className={`flex-1 truncate ${
                                   item.task.done ? 'line-through text-[var(--paper-muted)]' : ''
@@ -395,8 +424,11 @@ export const HomeView: React.FC = () => {
                               <span className="w-1.5 h-1.5 rotate-45 bg-[var(--paper-accent)] shrink-0" />
                               <span className="flex-1 truncate font-medium">{item.ev.title}</span>
                               <span className="font-mono-num text-[10px] text-[var(--paper-muted)] shrink-0">
-                                {item.ev.start}
-                                {item.ev.end ? `–${item.ev.end}` : ''}
+                                {item.ev.start && item.ev.end
+                                  ? `${item.ev.start}–${item.ev.end}`
+                                  : item.ev.start
+                                    ? item.ev.start
+                                    : `截止 ${item.ev.end}`}
                               </span>
                             </div>
                           ),
@@ -504,21 +536,31 @@ export const HomeView: React.FC = () => {
                       onClick={() => toggleTask(task.id)}
                       className="w-3.5 h-3.5 rounded border border-[var(--paper-rule)] hover:border-[var(--paper-accent)] flex items-center justify-center"
                     />
-                    <input
-                      defaultValue={task.title}
-                      onBlur={(e) => {
-                        const val = e.target.value.trim();
-                        if (!val) {
-                          e.target.value = task.title;
-                        } else if (val !== task.title) {
-                          saveTask({ ...task, title: val });
-                        }
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-                      }}
-                      className="w-full bg-transparent text-xs focus:outline-none"
-                    />
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {!task.done && task.rolledOverFrom && (
+                        <span
+                          title={`未完成自动顺延（原定 ${task.rolledOverFrom}）`}
+                          className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[var(--danger)] text-white text-[10px] font-bold shrink-0"
+                        >
+                          !
+                        </span>
+                      )}
+                      <input
+                        defaultValue={task.title}
+                        onBlur={(e) => {
+                          const val = e.target.value.trim();
+                          if (!val) {
+                            e.target.value = task.title;
+                          } else if (val !== task.title) {
+                            saveTask({ ...task, title: val });
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                        }}
+                        className="w-full min-w-0 bg-transparent text-xs focus:outline-none"
+                      />
+                    </div>
                     <button
                       type="button"
                       title="编辑日期与优先级"

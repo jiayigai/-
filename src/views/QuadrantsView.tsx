@@ -112,14 +112,27 @@ export const QuadrantsView: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => setEditingTask(task)}
-                              className="flex-1 text-left text-xs font-medium text-[var(--ink)] hover:underline break-words"
+                              className="flex-1 text-left text-xs font-medium text-[var(--ink)] hover:underline break-words inline-flex items-center gap-1.5 min-w-0"
                             >
-                              {task.title}
+                              {!task.done && task.rolledOverFrom && (
+                                <span
+                                  title={`未完成自动顺延（原定 ${task.rolledOverFrom}）`}
+                                  className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[var(--danger)] text-white text-[10px] font-bold shrink-0"
+                                >
+                                  !
+                                </span>
+                              )}
+                              <span className="min-w-0 break-words">{task.title}</span>
                             </button>
                           </div>
                           <div className="flex flex-wrap items-center justify-between gap-2 mt-2 pl-6 text-[11px] text-[var(--muted)]">
-                            <span className={`tabular-nums ${overdue ? 'text-[var(--danger)] font-medium' : ''}`}>
+                            <span
+                              className={`tabular-nums ${
+                                overdue || (!task.done && task.rolledOverFrom) ? 'text-[var(--danger)] font-medium' : ''
+                              }`}
+                            >
                               {dueLabel(task)}
+                              {!task.done && task.rolledOverFrom ? ' · 顺延' : ''}
                             </span>
                             <div className="flex items-center gap-2">
                               <span className="tabular-nums">

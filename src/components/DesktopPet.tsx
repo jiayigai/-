@@ -3,17 +3,32 @@ import {
   ChevronDown,
   Fish,
   Heart,
+  Music,
+  RefreshCw,
   RotateCcw,
+  Smile,
   Sparkles,
   Volume2,
   VolumeX,
+  Wind,
   X,
 } from 'lucide-react';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { PetMood } from '../types/workbench';
 import { calcDayScore, today } from '../utils/defaults';
 
-type PetPose = 'idle' | 'sleepy' | 'praise' | 'celebrate' | 'angry' | 'pat' | 'drag';
+type PetPose =
+  | 'idle'
+  | 'sleepy'
+  | 'praise'
+  | 'celebrate'
+  | 'angry'
+  | 'pat'
+  | 'drag'
+  | 'spin'
+  | 'roll'
+  | 'dance'
+  | 'nuzzle';
 type PetSkin = 'cinnamoroll' | 'doro' | 'hachiware' | 'usagi';
 
 const PET_PREF_KEY = 'shiguang-pet-pref-v3';
@@ -39,6 +54,10 @@ const SKIN_VOICE: Record<
     switchLine: string;
     patLines: string[];
     feedLines: string[];
+    spinLines: string[];
+    rollLines: string[];
+    danceLines: string[];
+    nuzzleLines: string[];
     idleLines: string[];
     dragLine: string;
     dropLine: string;
@@ -48,6 +67,10 @@ const SKIN_VOICE: Record<
     switchLine: '玉桂狗飘过来啦，今天也要温柔自律哦～',
     patLines: ['大耳朵被摸得好舒服呀～今天继续加油！', '软乎乎充能完成！一起去完成小目标吧～', '累了就抬头远眺 20 秒，我在这儿等你！'],
     feedLines: ['哇是肉桂卷！香喷喷的，好感度 +3！', '谢谢投喂～你也记得按时好好吃饭哦！'],
+    spinLines: ['呼呼～空中 360° 旋转起飞！今天思路也要一样顺滑！', '大耳朵螺旋桨启动，转一圈把疲惫甩掉～'],
+    rollLines: ['在云朵上咕噜咕噜打个滚～休息片刻再出发！', '滚一圈软绵绵充能，腰背记得挺直哦～'],
+    danceLines: ['跟着节奏摇摆大耳朵～自律也能很轻盈！', '哒哒哒跳支云朵小舞，奖励认真的你！'],
+    nuzzleLines: ['轻轻蹭蹭你～不管今天节奏如何，你都在变好！', '贴贴充能 +2！深呼吸一口，继续稳稳推进吧～'],
     idleLines: ['飘在云朵上…中午吃啥呀…', '大耳朵摇啊摇…好困啊…', '喝口温水，保持清爽好心情～'],
     dragLine: '呼呼～大耳朵要扇起来飞走啦！',
     dropLine: '软绵绵降落成功，陪着你呢～',
@@ -56,7 +79,11 @@ const SKIN_VOICE: Record<
     switchLine: 'Doro 迈着小短腿来陪你自律啦！',
     patLines: ['嘿嘿…谢谢摸头，Doro 替你攒满今日好运！', '不许偷懒扣分哦，不然 Doro 要盯着你了！', '快去勾一项习惯，Doro 给你疯狂打 call！'],
     feedLines: ['哇是超甜的欧润吉！好感度 +3！', '啃啃啃…吃饱了 Doro 继续陪你冲分！'],
-    idleLines: ['小短腿溜达中…中午吃啥…', '好困啊…要不微休 5 分钟？', '偷偷看你有没有在刷手机…'],
+    spinLines: ['呜哇——Doro 原地陀螺启动！转完立刻去干活！', '粉毛旋风 360°！把摸鱼冲动全部吹走！', '转圈圈充能 100%，欧润吉能量爆发！'],
+    rollLines: ['咕噜咕噜打个滚～顺便提醒你坐直喝口水！', '啪叽躺平滚两圈，滚完陪你把待办清掉！', '地板凉凉的，Doro 滚过来监督你啦！'],
+    danceLines: ['欧润吉之舞启动！哒哒哒～自律使人快乐！', '小短腿踢踏舞来啦，快把下一个待办点掉！', '左扭扭右扭扭～今天净得分一定要飘红！'],
+    nuzzleLines: ['蹭蹭你的手心～今天也在认真生活，Doro 最喜欢你啦！', '贴贴贴贴！所有焦虑退散，专注力 +10！', '靠过来给你充个电，剩下的小事慢慢做就好～'],
+    idleLines: ['小短腿溜达中…中午吃啥…', '好困啊…要不微休 5 分钟？', '偷偷看你有没有在刷手机…', '想吃一颗超甜的欧润吉…'],
     dragLine: '呜哇！四条小短腿悬空啦！',
     dropLine: '啪叽落地，继续在这儿盯着你～',
   },
@@ -64,6 +91,10 @@ const SKIN_VOICE: Record<
     switchLine: '小八报到！今天也能顺利搞定一切，好耶！',
     patLines: ['诶嘿嘿，谢谢摸头！竟然这么开心！', '一起加油吧！做完待办就能去抽盲盒啦！', '就算偶有小失误也没关系，马上拉回来就好！'],
     feedLines: ['哇！是超好吃的零食！好感度 +3，太棒了！', '咔滋咔滋…这就是幸福的味道吗！'],
+    spinLines: ['转圈圈成功！竟然一点都不晕，好耶！', '360 度活力转身，准备迎接下一项任务！'],
+    rollLines: ['咕噜滚一圈～草地软乎乎的真舒服呀！', '打个滚放松一下，马上就能满血复活！'],
+    danceLines: ['哼着小曲跳起舞来～今天也是好天气！', '摇摆摇摆！做完这一步就离奖励更近啦！'],
+    nuzzleLines: ['贴贴～有你一起努力真的太好了！', '蹭蹭给你加油打气，一定能顺利完成的！'],
     idleLines: ['中午吃啥…想吃拉面还是炒饭呢…', '好困啊…要不要做 5 分钟微休？', '竟然已经这么努力了，再坚持一下！'],
     dragLine: '呜哇——这是要飞去哪里呀！',
     dropLine: '安全着陆！继续一起努力吧！',
@@ -72,6 +103,10 @@ const SKIN_VOICE: Record<
     switchLine: '呀哈！呜拉拉——乌萨奇登场！',
     patLines: ['呀哈！摸头充能完毕，冲冲冲！', '呜拉！快去打卡加分，呀哈！', '哈？别发呆啦，赶紧把待办清掉！'],
     feedLines: ['呀哈！！大口炫零食，好感度 +3！', '呜拉拉～吃饱了精力值拉满！'],
+    spinLines: ['呜拉拉拉拉——高速陀螺起飞！呀哈！', '呀哈！三百六十度无敌转体！'],
+    rollLines: ['咕噜噜——滚进待办堆里全清掉！呀哈！', '呜拉！战术翻滚闪避拖延症！'],
+    danceLines: ['呀哈！呜拉呜拉狂欢舞！动起来！', '哒哒哒——全场最嗨兔兔舞启动！'],
+    nuzzleLines: ['呀哈～撞进你怀里充个电！', '呜拉～拍拍你肩膀，稳住别慌！'],
     idleLines: ['呜拉…中午吃啥…呀哈！', '哈？好困啊…动起来动起来！', '别躺着玩手机！呜拉拉！'],
     dragLine: '呀哈——呜拉拉拉起飞啦！',
     dropLine: '呀哈！稳稳落地！',
@@ -222,6 +257,76 @@ const PetSprite: React.FC<PetSpriteProps> = ({ skin, pose, compact = false }) =>
           !
         </span>
       )}
+
+      {!compact && pose === 'spin' && (
+        <svg
+          viewBox="0 0 36 36"
+          className="w-8 h-8 absolute -top-2 -left-1 pointer-events-none animate-spin"
+          aria-hidden="true"
+        >
+          <path
+            d="M18 4 A14 14 0 0 1 31 15"
+            fill="none"
+            stroke="#e9a95c"
+            strokeWidth="2.6"
+            strokeLinecap="round"
+          />
+          <circle cx="31" cy="15" r="2.6" fill="#ee8c9b" />
+          <path
+            d="M18 32 A14 14 0 0 1 5 21"
+            fill="none"
+            stroke="#89c9ee"
+            strokeWidth="2.6"
+            strokeLinecap="round"
+          />
+        </svg>
+      )}
+
+      {!compact && pose === 'dance' && (
+        <svg
+          viewBox="0 0 38 32"
+          className="w-8 h-7 absolute -top-2.5 -right-1 pointer-events-none pet-heart-float"
+          aria-hidden="true"
+        >
+          <path
+            d="M12 22 V9 L24 6 V19"
+            fill="none"
+            stroke="#e8925a"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <circle cx="9.5" cy="22.5" r="3" fill="#e8925a" />
+          <circle cx="21.5" cy="19.5" r="3" fill="#f1b45d" />
+          <circle cx="31" cy="10" r="2.2" fill="#ee8c9b" />
+        </svg>
+      )}
+
+      {!compact && pose === 'roll' && (
+        <svg
+          viewBox="0 0 36 24"
+          className="w-8 h-5 absolute -top-1.5 -left-1 pointer-events-none animate-pulse"
+          aria-hidden="true"
+        >
+          <path d="M5 14 Q11 6 18 14 T31 14" fill="none" stroke="#9db48f" strokeWidth="2.4" strokeLinecap="round" />
+          <circle cx="29" cy="7" r="2" fill="#ecc166" />
+        </svg>
+      )}
+
+      {!compact && pose === 'nuzzle' && (
+        <svg
+          viewBox="0 0 40 32"
+          className="w-9 h-7 absolute -top-2.5 right-0 pointer-events-none pet-heart-float"
+          aria-hidden="true"
+        >
+          <path
+            d="M15 11 C15 6.8, 21 5.8, 23 9.8 C25 5.8, 31 6.8, 31 11 C31 16, 23 21.5, 23 21.5 C23 21.5, 15 16, 15 11 Z"
+            fill="#f07b8f"
+          />
+          <circle cx="8" cy="14" r="3" fill="#f8b4c0" />
+          <circle cx="35" cy="16" r="2.3" fill="#f8b4c0" />
+        </svg>
+      )}
     </div>
   );
 };
@@ -336,7 +441,9 @@ export const DesktopPet: React.FC = () => {
         lines.push(`今天还有 ${todaySummary.pendingTasks} 条待办，先干掉最轻松的一条？`);
       }
       const picked = lines[Math.floor(Math.random() * lines.length)];
-      showBubble({ text: picked, mood: 'sleepy', ambient: true }, 'sleepy', 4600, 4600);
+      const ambientPoses: PetPose[] = ['sleepy', 'dance', 'nuzzle'];
+      const pickedPose = Math.random() < 0.38 ? ambientPoses[Math.floor(Math.random() * ambientPoses.length)] : 'sleepy';
+      showBubble({ text: picked, mood: 'sleepy', ambient: true }, pickedPose, 4600, 2600);
     }, 52000);
     return () => window.clearInterval(id);
   }, [prefs.collapsed, prefs.quietChatter, dragging, menuOpen, todaySummary.pendingTasks]);
@@ -381,6 +488,33 @@ export const DesktopPet: React.FC = () => {
     savePrefs({ ...prefs, affection: nextAffection });
     const snacks = SKIN_VOICE[prefs.skin].feedLines;
     showBubble({ text: snacks[Math.floor(Math.random() * snacks.length)], mood: 'praise' }, 'celebrate', 4400, 2400);
+  };
+
+  const handleTrick = (kind: 'spin' | 'roll' | 'dance' | 'nuzzle') => {
+    setMenuOpen(false);
+    const nextAffection = prefs.affection + 2;
+    savePrefs({ ...prefs, affection: nextAffection });
+    const voice = SKIN_VOICE[prefs.skin];
+    const linePool =
+      kind === 'spin'
+        ? voice.spinLines
+        : kind === 'roll'
+          ? voice.rollLines
+          : kind === 'dance'
+            ? voice.danceLines
+            : voice.nuzzleLines;
+    const poseMs = kind === 'dance' ? 2400 : kind === 'spin' ? 1700 : kind === 'roll' ? 1250 : 1900;
+    showBubble(
+      { text: linePool[Math.floor(Math.random() * linePool.length)], mood: kind === 'dance' || kind === 'spin' ? 'celebrate' : 'poke' },
+      kind,
+      4400,
+      poseMs,
+    );
+  };
+
+  const handleRandomTrick = () => {
+    const tricks: Array<'spin' | 'roll' | 'dance' | 'nuzzle'> = ['spin', 'roll', 'dance', 'nuzzle'];
+    handleTrick(tricks[Math.floor(Math.random() * tricks.length)]);
   };
 
   // Pointer drag-anywhere handler
@@ -446,11 +580,19 @@ export const DesktopPet: React.FC = () => {
     ? 'pet-drag'
     : pose === 'angry'
       ? 'pet-angry'
-      : pose === 'celebrate'
-        ? 'pet-celebrate'
-        : pose === 'praise' || pose === 'pat'
-          ? 'pet-praise'
-          : 'pet-idle';
+      : pose === 'spin'
+        ? 'pet-spin'
+        : pose === 'roll'
+          ? 'pet-roll'
+          : pose === 'dance'
+            ? 'pet-dance'
+            : pose === 'nuzzle'
+              ? 'pet-nuzzle'
+              : pose === 'celebrate'
+                ? 'pet-celebrate'
+                : pose === 'praise' || pose === 'pat'
+                  ? 'pet-praise'
+                  : 'pet-idle';
 
   const bubbleStyleClass = bubble?.ambient
     ? 'rounded-full border border-[#5d685c]/45 bg-[#d6dcd0]/95 dark:bg-[#373d36]/95 text-[#30362f] dark:text-[#e6ebe2] px-3.5 py-1.5 shadow-md'
@@ -509,21 +651,49 @@ export const DesktopPet: React.FC = () => {
             <span className="font-mono-num text-[var(--muted)]">好感 {prefs.affection}</span>
           </div>
 
-          {/* Care Actions */}
-          <div className="grid grid-cols-2 gap-1.5">
+          {/* Care & Trick Actions (6 playful poses) */}
+          <div className="grid grid-cols-3 gap-1.5">
             <button
               type="button"
               onClick={handlePat}
-              className="min-h-[34px] px-2 py-1 rounded-lg border border-[var(--line)] bg-[var(--surface)] text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--surface-subtle)] inline-flex items-center justify-center gap-1"
+              className="min-h-[34px] px-1.5 py-1 rounded-lg border border-[var(--line)] bg-[var(--surface)] text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--surface-subtle)] inline-flex items-center justify-center gap-1 whitespace-nowrap"
             >
               <Heart className="w-3 h-3 text-[var(--accent)]" /> 摸头
             </button>
             <button
               type="button"
               onClick={handleFeed}
-              className="min-h-[34px] px-2 py-1 rounded-lg border border-[var(--line)] bg-[var(--surface)] text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--surface-subtle)] inline-flex items-center justify-center gap-1"
+              className="min-h-[34px] px-1.5 py-1 rounded-lg border border-[var(--line)] bg-[var(--surface)] text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--surface-subtle)] inline-flex items-center justify-center gap-1 whitespace-nowrap"
             >
               <Fish className="w-3 h-3 text-[var(--accent-secondary)]" /> 投喂
+            </button>
+            <button
+              type="button"
+              onClick={() => handleTrick('spin')}
+              className="min-h-[34px] px-1.5 py-1 rounded-lg border border-[var(--line)] bg-[var(--surface)] text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--surface-subtle)] inline-flex items-center justify-center gap-1 whitespace-nowrap"
+            >
+              <RefreshCw className="w-3 h-3 text-[var(--accent-deep)]" /> 转圈
+            </button>
+            <button
+              type="button"
+              onClick={() => handleTrick('roll')}
+              className="min-h-[34px] px-1.5 py-1 rounded-lg border border-[var(--line)] bg-[var(--surface)] text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--surface-subtle)] inline-flex items-center justify-center gap-1 whitespace-nowrap"
+            >
+              <Wind className="w-3 h-3 text-[var(--accent-secondary)]" /> 打滚
+            </button>
+            <button
+              type="button"
+              onClick={() => handleTrick('dance')}
+              className="min-h-[34px] px-1.5 py-1 rounded-lg border border-[var(--line)] bg-[var(--surface)] text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--surface-subtle)] inline-flex items-center justify-center gap-1 whitespace-nowrap"
+            >
+              <Music className="w-3 h-3 text-[var(--accent)]" /> 跳舞
+            </button>
+            <button
+              type="button"
+              onClick={() => handleTrick('nuzzle')}
+              className="min-h-[34px] px-1.5 py-1 rounded-lg border border-[var(--line)] bg-[var(--surface)] text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--surface-subtle)] inline-flex items-center justify-center gap-1 whitespace-nowrap"
+            >
+              <Smile className="w-3 h-3 text-[var(--accent-deep)]" /> 贴贴
             </button>
           </div>
 
@@ -628,12 +798,13 @@ export const DesktopPet: React.FC = () => {
           <div
             role="button"
             tabIndex={0}
-            aria-label="点击摸头或按住拖拽桌宠"
-            title="点我摸头 · 按住可自由拖拽 · 加分夸赞 / 扣分生气"
+            aria-label="点击摸头、双击表演动作或按住拖拽桌宠"
+            title="点我摸头 · 双击随机耍宝 · 按住可自由拖拽"
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
+            onDoubleClick={handleRandomTrick}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();

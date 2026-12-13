@@ -203,23 +203,31 @@ export const TasksView: React.FC = () => {
 
                   <div className="flex-1 min-w-0">
                     <div
-                      className={`text-sm font-medium break-words ${
+                      className={`flex items-center gap-1.5 text-sm font-medium break-words ${
                         task.done ? 'line-through text-[var(--muted)]' : 'text-[var(--ink)]'
                       }`}
                     >
-                      {task.title}
+                      {!task.done && task.rolledOverFrom && (
+                        <span
+                          title={`未完成自动顺延（原定 ${task.rolledOverFrom}）`}
+                          className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[var(--danger)] text-white text-[10px] font-bold shrink-0"
+                        >
+                          !
+                        </span>
+                      )}
+                      <span className="min-w-0 break-words">{task.title}</span>
                     </div>
 
                     {/* Clean unboxed metadata separated by typographic dots */}
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1.5 text-xs text-[var(--muted)]">
                       <span
                         className={`inline-flex items-center gap-1 tabular-nums ${
-                          overdue ? 'text-[var(--danger)] font-medium' : ''
+                          overdue || (!task.done && task.rolledOverFrom) ? 'text-[var(--danger)] font-medium' : ''
                         }`}
                       >
                         <Clock className="w-3 h-3" />
                         {dueLabel(task)}
-                        {overdue ? ' · 已逾期' : ''}
+                        {overdue ? ' · 已逾期' : !task.done && task.rolledOverFrom ? ` · 顺延自 ${task.rolledOverFrom}` : ''}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span
