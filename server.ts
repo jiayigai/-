@@ -8,6 +8,12 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { WebSocket, WebSocketServer } from 'ws';
 import { createMarketService } from './server/marketService.ts';
 import { runWorkbenchAiCommand } from './server/geminiService.ts';
+import {
+  getObsidianVaultStatus,
+  pullWorkbenchFromObsidian,
+  pushWorkbenchToObsidian,
+} from './server/obsidianWorkbenchService.ts';
+import type { WorkbenchState } from './src/types/workbench.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1771,6 +1777,56 @@ async function startServer() {
       }
       console.error('POST /api/ai/workbench-command failed:', err);
       res.status(502).json({ error: 'Gemini 解析指令失败，请稍后重试' });
+    }
+  });
+
+  app.get('/api/obsidian/status', requireSyncAuth, async (req, res) => {
+    try {
+      const vault = await resolveObsidianVaultRoot();
+      const status = await getObsidianVaultStatus(vault, {
+        workbenchDir: typeof req.query.workbenchDir === 'string' ? req.query.workbenchDir : undefined,
+        longPlansDir: typeof req.query.longPlansDir === 'string' ? req.query.longPlansDir : undefined,
+      });
+      res.json({ ok: true, ...status });
+    } catch (err) {
+      console.error('GET /api/obsidian/status failed:', err);
+      res.status(500).json({ error: '读取 Obsidian 仓库状态失败' });
+    }
+  });
+
+  app.post('/api/obsidian/pull', requireSyncAuth, async (req, res) => {
+    try {
+      const vault = await resolveObsidianVaultRoot();
+      const payload = await pullWorkbenchFromObsidian(vault, {
+        workbenchDir: typeof req.body?.workbenchDir === 'string' ? req.body.workbenchDir : undefined,
+        longPlansDir: typeof req.body?.longPlansDir === 'string' ? req.body.longPlansDir : undefined,
+      });
+      res.json({ ok: true, ...payload });
+    } catch (err) {
+      console.error('POST /api/obsidian/pull failed:', err);
+      res.status(500).json({ error: '从 Obsidian 文件夹拉取更新失败' });
+    }
+  });
+
+  app.post('/api/obsidian/push', requireSyncAuth, async (req, res) => {
+    try {
+      const incomingState = isValidWorkbenchPayload(req.body?.state)
+        ? (req.body.state as unknown as WorkbenchState)
+        : ((await readStoredState())?.state as unknown as WorkbenchState | undefined);
+      if (!incomingState) {
+        res.status(400).json({ error: '缺少有效的工作台数据，无法推送到 Obsidian' });
+        return;
+      }
+      const vault = await resolveObsidianVaultRoot();
+      const result = await pushWorkbenchToObsidian(vault, incomingState, {
+        workbenchDir: typeof req.body?.workbenchDir === 'string' ? req.body.workbenchDir : undefined,
+        longPlansDir: typeof req.body?.longPlansDir === 'string' ? req.body.longPlansDir : undefined,
+        dateStr: getBeijingDateStr(),
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      console.error('POST /api/obsidian/push failed:', err);
+      res.status(500).json({ error: '推送工作台到 Obsidian 失败' });
     }
   });
 

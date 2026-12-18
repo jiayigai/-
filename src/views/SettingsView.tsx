@@ -26,6 +26,7 @@ import { downloadFile, parseBackupJsonText, STORAGE_KEY, today } from '../utils/
 import { isCapacitorNative } from '../utils/serverEndpoint';
 import { PWAInstallButton } from '../components/PWAControls';
 import { ModalShell } from '../components/Modals';
+import { ObsidianSyncCard } from '../components/ObsidianSyncCard';
 
 const ACCENT_OPTIONS: Array<{ key: AccentKey; name: string; color: string }> = [
   { key: 'rose', name: '雾粉', color: '#b78f8b' },
@@ -498,6 +499,9 @@ export const SettingsView: React.FC = () => {
           </div>
         )}
       </section>
+
+      {/* 0.5 Obsidian Vault Sync Card (工作台 & 长期计划) */}
+      <ObsidianSyncCard />
 
       {/* 1. Google Cloud Sync Card */}
       <section className="rounded-xl border border-[var(--line)] bg-[var(--surface-strong)] p-5 space-y-4">

@@ -98,6 +98,11 @@ import {
   type ServerBackupMeta,
 } from '../utils/serverSyncClient';
 import { getSyncServerBaseUrl, saveSyncServerUrl } from '../utils/serverEndpoint';
+import {
+  mergeObsidianPullIntoState,
+  type ObsidianMergeStats,
+  type ObsidianPullPayload,
+} from '../utils/obsidianMarkdown';
 
 export type SyncStatus = 'local' | 'syncing' | 'synced' | 'offline' | 'error';
 export type ServerSyncState =
@@ -231,6 +236,7 @@ interface WorkbenchContextValue {
   // Settings & Full Backup
   updateSettings: (patch: Partial<WorkbenchSettings>) => void;
   importFullBackup: (raw: unknown, mode?: 'merge' | 'replace') => Promise<void>;
+  applyObsidianPull: (payload: ObsidianPullPayload) => Promise<ObsidianMergeStats>;
   localBackups: LocalBackupSnapshot[];
   createLocalSnapshot: (reason?: string) => void;
   restoreLocalBackup: (backupId: string) => Promise<void>;
@@ -3879,6 +3885,46 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [replaceWholeStateSafe],
   );
 
+  const applyObsidianPull = useCallback(
+    async (payload: ObsidianPullPayload): Promise<ObsidianMergeStats> => {
+      const { nextState, stats } = mergeObsidianPullIntoState(stateRef.current, payload);
+      const totalChanges =
+        stats.longPlansAdded +
+        stats.longPlansUpdated +
+        stats.tasksAdded +
+        stats.tasksUpdated +
+        stats.memosAdded +
+        stats.shoppingAdded +
+        stats.shoppingUpdated +
+        stats.eventsAdded;
+
+      if (totalChanges === 0) {
+        toast('已扫描 Obsidian 文件夹，当前内容已是最新，无需更新');
+        return stats;
+      }
+
+      const parts: string[] = [];
+      if (stats.longPlansAdded + stats.longPlansUpdated > 0) {
+        parts.push(`长期计划 +${stats.longPlansAdded}/更新${stats.longPlansUpdated}`);
+      }
+      if (stats.tasksAdded + stats.tasksUpdated > 0) {
+        parts.push(`待办 +${stats.tasksAdded}/更新${stats.tasksUpdated}`);
+      }
+      if (stats.memosAdded > 0) parts.push(`备忘录 +${stats.memosAdded}`);
+      if (stats.shoppingAdded + stats.shoppingUpdated > 0) {
+        parts.push(`购物清单 +${stats.shoppingAdded}/更新${stats.shoppingUpdated}`);
+      }
+      if (stats.eventsAdded > 0) parts.push(`日程 +${stats.eventsAdded}`);
+
+      await replaceWholeStateSafe(nextState, `已从 Obsidian 同步更新：${parts.join('、')}`, {
+        replaceExistingCollections: false,
+        backupReason: '从 Obsidian 同步更新前自动快照',
+      });
+      return stats;
+    },
+    [replaceWholeStateSafe, toast],
+  );
+
   const createLocalSnapshot = useCallback(
     (reason = '手动创建安全快照') => {
       recordAutoBackup(stateRef.current, reason);
@@ -4002,6 +4048,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       mergeDefaultShopping,
       updateSettings,
       importFullBackup,
+      applyObsidianPull,
       localBackups,
       createLocalSnapshot,
       restoreLocalBackup,
@@ -4089,6 +4136,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       mergeDefaultShopping,
       updateSettings,
       importFullBackup,
+      applyObsidianPull,
       localBackups,
       createLocalSnapshot,
       restoreLocalBackup,

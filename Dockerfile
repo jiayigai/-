@@ -21,6 +21,9 @@ RUN npm install --omit=dev --no-audit --no-fund
 
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/server.ts ./server.ts
+COPY --from=builder /app/server ./server
+COPY --from=builder /app/src/types ./src/types
+COPY --from=builder /app/src/utils/obsidianMarkdown.ts ./src/utils/obsidianMarkdown.ts
 
 RUN mkdir -p /app/data/backups && chown -R node:node /app/data
 USER node
