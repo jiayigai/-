@@ -96,7 +96,7 @@ service cloud.firestore {
 
     function isValidTaskItem(data) {
       return data.keys().hasAll(['ownerId', 'id', 'title', 'note', 'due', 'time', 'priority', 'tags', 'repeat', 'quadrant', 'done', 'deleted', 'subtasks', 'focusMinutes', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['ownerId', 'id', 'title', 'note', 'due', 'time', 'priority', 'tags', 'repeat', 'quadrant', 'done', 'completedAt', 'deleted', 'deletedAt', 'subtasks', 'focusMinutes', 'recurrenceSourceId', 'recurrenceDate', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'id', 'title', 'note', 'due', 'time', 'priority', 'tags', 'repeat', 'quadrant', 'done', 'completedAt', 'deleted', 'deletedAt', 'subtasks', 'focusMinutes', 'recurrenceSourceId', 'recurrenceDate', 'rolledOverFrom', 'createdAt', 'updatedAt']) &&
         data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid &&
         isValidId(data.id) &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
@@ -115,6 +115,7 @@ service cloud.firestore {
         data.focusMinutes is number && data.focusMinutes >= 0 && data.focusMinutes <= 100000 &&
         isOptionalString(data, 'recurrenceSourceId', 128) &&
         isOptionalString(data, 'recurrenceDate', 10) &&
+        isOptionalString(data, 'rolledOverFrom', 10) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -210,6 +211,16 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidMemoItem(data) {
+      return data.keys().hasAll(['ownerId', 'id', 'content', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'id', 'content', 'createdAt', 'updatedAt']) &&
+        data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid &&
+        isValidId(data.id) &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 4000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
@@ -268,7 +279,7 @@ service cloud.firestore {
           incoming().id == existing().id &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'note', 'due', 'time', 'priority', 'tags', 'repeat', 'quadrant', 'done', 'completedAt', 'deleted', 'deletedAt', 'subtasks', 'focusMinutes', 'recurrenceSourceId', 'recurrenceDate', 'updatedAt']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'note', 'due', 'time', 'priority', 'tags', 'repeat', 'quadrant', 'done', 'completedAt', 'deleted', 'deletedAt', 'subtasks', 'focusMinutes', 'recurrenceSourceId', 'recurrenceDate', 'rolledOverFrom', 'updatedAt']) &&
           parentUserExists(userId);
         allow delete: if isOwner(userId) && isValidId(taskId) && parentUserExists(userId);
       }
@@ -369,6 +380,23 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'note', 'starred', 'done', 'updatedAt']) &&
           parentUserExists(userId);
         allow delete: if isOwner(userId) && isValidId(itemId) && parentUserExists(userId);
+      }
+
+      match /memos/{memoId} {
+        allow get: if isOwner(userId) && isValidId(memoId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(memoId) && isValidMemoItem(incoming()) &&
+          incoming().id == memoId &&
+          incoming().createdAt == request.time && incoming().updatedAt == request.time &&
+          parentUserExists(userId);
+        allow update: if isOwner(userId) && isValidId(memoId) && isValidMemoItem(incoming()) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().id == existing().id &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt']) &&
+          parentUserExists(userId);
+        allow delete: if isOwner(userId) && isValidId(memoId) && parentUserExists(userId);
       }
     }
   }

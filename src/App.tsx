@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Award,
   BarChart3,
@@ -16,6 +16,8 @@ import {
   Server,
   Settings,
   ShoppingBag,
+  Sparkles,
+  StickyNote,
   TrendingUp,
   X,
 } from 'lucide-react';
@@ -23,6 +25,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { WorkbenchProvider, useWorkbench } from './context/WorkbenchContext';
 import type { NavPageId } from './types/workbench';
 import { HomeView } from './views/HomeView';
+import { MemosView } from './views/MemosView';
 import { MarketWatchView } from './views/MarketWatchView';
 import { TasksView } from './views/TasksView';
 import { QuadrantsView } from './views/QuadrantsView';
@@ -36,6 +39,7 @@ import { QuickSearchModal } from './components/QuickSearchModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAControls';
 import { ModalShell } from './components/Modals';
 import { DesktopPet } from './components/DesktopPet';
+import { GeminiCommandModal } from './components/GeminiCommandAssistant';
 
 interface NavItemDef {
   id: NavPageId;
@@ -46,6 +50,7 @@ interface NavItemDef {
 
 const NAV_ITEMS: NavItemDef[] = [
   { id: 'home', label: '今日首页', shortLabel: '首页', icon: Home },
+  { id: 'memos', label: '备忘录', shortLabel: '备忘', icon: StickyNote },
   { id: 'market', label: '看盘监控', shortLabel: '看盘', icon: TrendingUp },
   { id: 'tasks', label: '待办清单', shortLabel: '待办', icon: CheckSquare },
   { id: 'quadrants', label: '四象限', shortLabel: '象限', icon: Grid2x2 },
@@ -82,6 +87,18 @@ const WorkbenchShell: React.FC = () => {
   } = useWorkbench();
 
   const [moreDrawerOpen, setMoreDrawerOpen] = useState(false);
+  const [aiAssistantOpen, setAiAssistantOpen] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setAiAssistantOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const activeNav = NAV_ITEMS.find((n) => n.id === page) || NAV_ITEMS[0];
   const mobilePrimary = NAV_ITEMS.filter((n) => MOBILE_PRIMARY_IDS.includes(n.id));
@@ -90,7 +107,9 @@ const WorkbenchShell: React.FC = () => {
   const renderPage = () => {
     switch (page) {
       case 'home':
-        return <HomeView />;
+        return <HomeView onOpenAiAssistant={() => setAiAssistantOpen(true)} />;
+      case 'memos':
+        return <MemosView />;
       case 'market':
         return <MarketWatchView />;
       case 'tasks':
@@ -159,6 +178,17 @@ const WorkbenchShell: React.FC = () => {
               <Search className="w-3.5 h-3.5" /> 快速检索
             </span>
             <span className="font-mono-num text-[10px]">⌘K</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setAiAssistantOpen(true)}
+            className="mt-2 w-full min-h-[34px] rounded-lg border border-[var(--accent)]/35 bg-[var(--accent)]/8 px-2.5 py-1.5 text-xs font-medium text-[var(--accent-deep)] hover:border-[var(--accent)] hover:bg-[var(--accent)]/12 flex items-center justify-between transition-colors"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5" /> AI 管家 · 识图
+            </span>
+            <span className="font-mono-num text-[10px] opacity-80">⌘J</span>
           </button>
         </div>
 
@@ -264,6 +294,16 @@ const WorkbenchShell: React.FC = () => {
           </span>
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setAiAssistantOpen(true)}
+            aria-label="打开 AI 管家"
+            title="AI 管家（文字/语音/识图）"
+            className="min-h-[36px] px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-deep)] bg-[var(--accent)]/10 hover:bg-[var(--accent)]/15"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>AI</span>
+          </button>
           <button
             type="button"
             onClick={() => setQuickSearchOpen(true)}
@@ -473,8 +513,9 @@ const WorkbenchShell: React.FC = () => {
         </ModalShell>
       )}
 
-      {/* Quick Search, Desktop Pet & Offline Indicator */}
+      {/* Quick Search, AI Assistant, Desktop Pet & Offline Indicator */}
       <QuickSearchModal />
+      <GeminiCommandModal open={aiAssistantOpen} onClose={() => setAiAssistantOpen(false)} />
       <DesktopPet />
       <OfflineIndicator />
 

@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, CheckSquare, Compass, Search, ShoppingBag, Target, X } from 'lucide-react';
+import { ArrowRight, CheckSquare, Compass, Search, ShoppingBag, StickyNote, Target, X } from 'lucide-react';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { NavPageId } from '../types/workbench';
 
 const PAGE_ENTRIES: Array<{ id: NavPageId; title: string; subtitle: string; keywords: string }> = [
   { id: 'home', title: '今日首页 · 每日计划表', subtitle: '日期切换、5段时间块、三件要事、备忘录与打印A4', keywords: 'home daily sheet print 备忘录 时间块 明日计划' },
+  { id: 'memos', title: '全屏备忘录', subtitle: '永久编号备忘、一键加入日程或四象限', keywords: 'memo notes 备忘录 随手记 编号' },
   { id: 'market', title: '看盘监控 · 国家队与20万买点', subtitle: '实时行情、7标的均线偏离、买点登记与国家队ETF扫描', keywords: 'market watch etf 国家队 看盘 买点 标普 恒生科技 沪深300' },
-  { id: 'tasks', title: '待办清单', subtitle: '筛选、标签、子任务与回收站', keywords: 'tasks todo list 待办 任务' },
+  { id: 'tasks', title: '待办清单', subtitle: '筛选、标签、子任务与回收站', keywords: 'tasks todo list 待办 任务 回收站' },
   { id: 'quadrants', title: '四象限矩阵', subtitle: '重要紧急艾森豪威尔决策看板', keywords: 'quadrants matrix 象限 紧急 重要' },
   { id: 'calendar', title: '日历与长期计划', subtitle: '月历网格、日程安排与跨天长期计划条', keywords: 'calendar events long plans 日历 日程' },
   { id: 'summary', title: '阶段总结与复盘', subtitle: '长期计划进度、14天趋势、红线复盘', keywords: 'summary insights review 总结 复盘 统计' },
@@ -18,7 +19,7 @@ const PAGE_ENTRIES: Array<{ id: NavPageId; title: string; subtitle: string; keyw
 
 interface SearchResult {
   id: string;
-  kind: 'page' | 'task' | 'plan' | 'shopping';
+  kind: 'page' | 'task' | 'plan' | 'shopping' | 'memo';
   title: string;
   meta: string;
   targetPage: NavPageId;
@@ -73,6 +74,20 @@ export const QuickSearchModal: React.FC = () => {
           });
         });
 
+      (state.memos || [])
+        .map((m, idx) => ({ m, order: idx + 1 }))
+        .filter(({ m }) => m.content.toLowerCase().includes(q))
+        .slice(0, 5)
+        .forEach(({ m, order }) => {
+          out.push({
+            id: `m_${m.id}`,
+            kind: 'memo',
+            title: `${order}. ${m.content.split(/\r?\n/)[0]}`,
+            meta: '永久备忘录',
+            targetPage: 'memos',
+          });
+        });
+
       state.shoppingList
         .filter((s) => s.name.toLowerCase().includes(q) || s.note.toLowerCase().includes(q) || s.category.toLowerCase().includes(q))
         .slice(0, 5)
@@ -88,7 +103,7 @@ export const QuickSearchModal: React.FC = () => {
     }
 
     return out;
-  }, [query, state.tasks, state.longPlans, state.shoppingList]);
+  }, [query, state.tasks, state.longPlans, state.memos, state.shoppingList]);
 
   useEffect(() => {
     setSelectedIdx(0);
@@ -160,9 +175,11 @@ export const QuickSearchModal: React.FC = () => {
                   ? CheckSquare
                   : item.kind === 'plan'
                     ? Target
-                    : item.kind === 'shopping'
-                      ? ShoppingBag
-                      : Compass;
+                    : item.kind === 'memo'
+                      ? StickyNote
+                      : item.kind === 'shopping'
+                        ? ShoppingBag
+                        : Compass;
               return (
                 <button
                   key={item.id}

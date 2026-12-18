@@ -40,6 +40,7 @@ import type {
   DayPlanData,
   HabitScoreState,
   LongPlan,
+  MemoItem,
   MicroBreakState,
   NavPageId,
   PetEvent,
@@ -177,6 +178,11 @@ interface WorkbenchContextValue {
   updateDailySheet: (date: string, updater: (sheet: DailySheetData) => DailySheetData, immediate?: boolean) => void;
   updateWeeklyGoal: (weekStart: string, value: string) => void;
 
+  // Persistent Memos (only removed when explicitly deleted)
+  addMemo: (content: string) => MemoItem | null;
+  updateMemo: (id: string, content: string) => void;
+  deleteMemo: (id: string) => void;
+
   // Day Plans (Morning / Afternoon / Evening)
   updateDayPlan: (date: string, updater: (plan: DayPlanData) => DayPlanData) => void;
 
@@ -187,6 +193,7 @@ interface WorkbenchContextValue {
   softDeleteTask: (id: string) => void;
   restoreTask: (id: string) => void;
   deleteTaskForever: (id: string) => void;
+  emptyTaskTrash: () => void;
   moveTaskQuadrant: (id: string, quadrant: TaskItem['quadrant']) => void;
 
   // Events
@@ -234,6 +241,7 @@ interface WorkbenchContextValue {
 const SYNCED_UID_KEY = 'morandi-synced-uid-v2';
 const SERVER_DIRTY_KEY = 'shiguang-server-dirty-v1';
 const SHOPPING_SEED_20261212_KEY = 'shiguang-shopping-seed-20261212';
+const SHOPPING_SEED_20261217_KEY = 'shiguang-shopping-seed-20261217';
 
 const REQUESTED_SHOPPING_ADDITIONS: Array<{ name: string; category: string; note: string; starred: boolean }> = [
   { name: '哑铃', category: '其他', note: '力量健身器材', starred: true },
@@ -242,6 +250,16 @@ const REQUESTED_SHOPPING_ADDITIONS: Array<{ name: string; category: string; note
   { name: '鞋子收纳袋', category: '日用护理与健康事项', note: '鞋履收纳防尘', starred: false },
   { name: '除臭喷雾', category: '日用护理与健康事项', note: '鞋履除味护理', starred: false },
   { name: '发膜', category: '日用护理与健康事项', note: '头发护理', starred: false },
+];
+
+const REQUESTED_SHOPPING_ADDITIONS_20261217: Array<{ name: string; category: string; note: string; starred: boolean }> = [
+  { name: '紫菜', category: '食材', note: '干货罐头与乳品', starred: false },
+  { name: '龙口粉丝', category: '食材', note: '主食杂粮与粉丝', starred: false },
+  { name: '银耳木耳', category: '食材', note: '干货菌菇', starred: false },
+  { name: '蓬松干发喷雾', category: '日用护理与健康事项', note: '头发护理', starred: false },
+  { name: '榉木碗自制', category: '厨房用品与调料', note: '自制餐具', starred: false },
+  { name: '冷冻巴沙鱼柳', category: '食材', note: '冷冻肉类与海鲜', starred: false },
+  { name: '黑鱼片', category: '食材', note: '冷冻肉类与海鲜', starred: false },
 ];
 
 const WorkbenchContext = createContext<WorkbenchContextValue | null>(null);
@@ -771,8 +789,18 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
     if (task.recurrenceSourceId) base.recurrenceSourceId = clampStr(task.recurrenceSourceId, 128);
     if (task.recurrenceDate) base.recurrenceDate = clampStr(task.recurrenceDate, 10);
+    if (task.rolledOverFrom && /^\d{4}-\d{2}-\d{2}$/.test(task.rolledOverFrom)) {
+      base.rolledOverFrom = clampStr(task.rolledOverFrom, 10);
+    }
     return stripUndefined(base);
   };
+
+  const buildMemoPayload = (memo: MemoItem, ownerId: string) =>
+    stripUndefined({
+      ownerId,
+      id: clampStr(memo.id, 128),
+      content: clampStr(String(memo.content || '').trim() || '未命名备忘', 4000),
+    });
 
   const buildEventPayload = (ev: CalendarEvent, ownerId: string) =>
     stripUndefined({
@@ -932,6 +960,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         'longPlans',
         'scoreRecords',
         'shoppingItems',
+        'memos',
       ];
 
       // Inspect all existing cloud docs first so we ALWAYS update existing docs (preserving immutable createdAt)
@@ -1040,6 +1069,12 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const safeId = sanitizeDocId(item.id, 120);
         const itemForUpload = safeId === item.id ? item : { ...item, id: safeId };
         queueDoc('shoppingItems', safeId, buildShoppingPayload(itemForUpload, uidStr));
+      });
+      (targetState.memos || []).forEach((memo) => {
+        if (!memo.content?.trim()) return;
+        const safeId = sanitizeDocId(memo.id, 120);
+        const memoForUpload = safeId === memo.id ? memo : { ...memo, id: safeId };
+        queueDoc('memos', safeId, buildMemoPayload(memoForUpload, uidStr));
       });
 
       if (replaceExistingCollections) {
@@ -1285,6 +1320,9 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 focusMinutes: Number(d.focusMinutes) || 0,
                 ...(d.recurrenceSourceId ? { recurrenceSourceId: String(d.recurrenceSourceId) } : {}),
                 ...(d.recurrenceDate ? { recurrenceDate: String(d.recurrenceDate) } : {}),
+                ...(d.rolledOverFrom && /^\d{4}-\d{2}-\d{2}$/.test(String(d.rolledOverFrom))
+                  ? { rolledOverFrom: String(d.rolledOverFrom) }
+                  : {}),
               });
             });
             prev.tasks.forEach((t) => {
@@ -1518,6 +1556,52 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           markSynced();
         },
         onErr(`users/${uidStr}/shoppingItems`),
+      ),
+    );
+
+    // 11. Persistent Memos
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'users', uidStr, 'memos'), where('ownerId', '==', uidStr)),
+        (snap) => {
+          if (snap.metadata.fromCache && snap.empty && (stateRef.current.memos || []).length > 0) {
+            return;
+          }
+          commitLocalState((prev) => {
+            const prevMap = new Map((prev.memos || []).map((m) => [m.id, m]));
+            const nextMemos: MemoItem[] = [];
+            const seen = new Set<string>();
+            snap.forEach((docSnap) => {
+              const key = `memos/${docSnap.id}`;
+              existingDocsRef.current.add(key);
+              seen.add(docSnap.id);
+              if (dirtyDocsRef.current.has(key) && prevMap.has(docSnap.id)) {
+                nextMemos.push(prevMap.get(docSnap.id)!);
+                return;
+              }
+              const d = docSnap.data();
+              const content = String(d.content || '').trim();
+              if (!content) return;
+              const createdAt = d.createdAt?.toDate ? d.createdAt.toDate().toISOString() : new Date().toISOString();
+              const updatedAt = d.updatedAt?.toDate ? d.updatedAt.toDate().toISOString() : createdAt;
+              nextMemos.push({
+                id: docSnap.id,
+                content,
+                createdAt,
+                updatedAt,
+              });
+            });
+            (prev.memos || []).forEach((m) => {
+              if (!seen.has(m.id) && dirtyDocsRef.current.has(`memos/${m.id}`)) {
+                nextMemos.push(m);
+              }
+            });
+            nextMemos.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+            return { ...prev, memos: nextMemos };
+          });
+          markSynced();
+        },
+        onErr(`users/${uidStr}/memos`),
       ),
     );
 
@@ -2003,6 +2087,60 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     } catch {
       // ignore
     }
+  }, [commitLocalState]);
+
+  // One-time idempotent seed for 2026-12-17 requested shopping items (no duplicates)
+  useEffect(() => {
+    try {
+      if (localStorage.getItem(SHOPPING_SEED_20261217_KEY) === '1') return;
+    } catch {
+      // continue
+    }
+    const existingNames = new Set(
+      stateRef.current.shoppingList.map((item) => item.name.trim().toLowerCase()),
+    );
+    const toAdd = REQUESTED_SHOPPING_ADDITIONS_20261217.filter(
+      (item) => !existingNames.has(item.name.trim().toLowerCase()),
+    );
+    if (toAdd.length > 0) {
+      commitLocalState((prev) => ({
+        ...prev,
+        shoppingList: [
+          ...prev.shoppingList,
+          ...toAdd.map((item) => ({
+            id: `shop_${uid()}`,
+            name: item.name,
+            category: item.category,
+            note: item.note,
+            starred: item.starred,
+            done: false,
+          })),
+        ],
+        meta: { updatedAt: new Date().toISOString() },
+      }));
+    }
+    try {
+      localStorage.setItem(SHOPPING_SEED_20261217_KEY, '1');
+    } catch {
+      // ignore
+    }
+  }, [commitLocalState]);
+
+  // Auto-move any existing completed tasks into the recycle bin on load
+  useEffect(() => {
+    const cur = stateRef.current;
+    const hasUnarchivedDone = cur.tasks.some((t) => t.done && !t.deleted);
+    if (!hasUnarchivedDone) return;
+    const nowIso = new Date().toISOString();
+    commitLocalState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((t) =>
+        t.done && !t.deleted
+          ? { ...t, deleted: true, deletedAt: t.completedAt || nowIso }
+          : t,
+      ),
+      meta: { updatedAt: nowIso },
+    }));
   }, [commitLocalState]);
 
   const setupServerPassphrase = useCallback(
@@ -2564,15 +2702,90 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [commitLocalState, persistTask],
   );
 
+  const persistMemo = useCallback(
+    (memoId: string, debounceMs = 200) => {
+      const u = userRef.current;
+      if (!u) return;
+      enqueueDocSync(
+        `memos/${memoId}`,
+        ['users', u.uid, 'memos', memoId],
+        (uidStr) => {
+          const latest = (stateRef.current.memos || []).find((m) => m.id === memoId);
+          if (!latest || !latest.content.trim()) return null;
+          const payload = buildMemoPayload(latest, uidStr);
+          const { ownerId: _o, id: _i, ...upd } = payload;
+          return { createData: payload, updateData: upd };
+        },
+        debounceMs,
+      );
+    },
+    [enqueueDocSync],
+  );
+
+  const addMemo = useCallback(
+    (rawContent: string): MemoItem | null => {
+      const content = rawContent.trim().slice(0, 4000);
+      if (!content) return null;
+      const nowIso = new Date().toISOString();
+      const created: MemoItem = {
+        id: `memo_${uid()}`,
+        content,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      commitLocalState((prev) => ({
+        ...prev,
+        memos: [...(prev.memos || []), created],
+        meta: { updatedAt: nowIso },
+      }));
+      persistMemo(created.id, 120);
+      return created;
+    },
+    [commitLocalState, persistMemo],
+  );
+
+  const updateMemo = useCallback(
+    (id: string, rawContent: string) => {
+      const content = rawContent.trim().slice(0, 4000);
+      if (!content) return;
+      const nowIso = new Date().toISOString();
+      commitLocalState((prev) => ({
+        ...prev,
+        memos: (prev.memos || []).map((m) => (m.id === id ? { ...m, content, updatedAt: nowIso } : m)),
+        meta: { updatedAt: nowIso },
+      }));
+      persistMemo(id, 300);
+    },
+    [commitLocalState, persistMemo],
+  );
+
+  const deleteMemo = useCallback(
+    (id: string) => {
+      commitLocalState((prev) => ({
+        ...prev,
+        memos: (prev.memos || []).filter((m) => m.id !== id),
+        meta: { updatedAt: new Date().toISOString() },
+      }));
+      const u = userRef.current;
+      if (u) void deleteDocSafe(`memos/${id}`, ['users', u.uid, 'memos', id]);
+      toast('备忘已删除');
+    },
+    [commitLocalState, deleteDocSafe, toast],
+  );
+
   const toggleTask = useCallback(
     (id: string) => {
       const target = stateRef.current.tasks.find((t) => t.id === id);
       if (!target) return;
       const nextDone = !target.done;
+      const nowIso = new Date().toISOString();
       const updatedTask: TaskItem = {
         ...target,
         done: nextDone,
-        completedAt: nextDone ? new Date().toISOString() : null,
+        completedAt: nextDone ? nowIso : null,
+        // Automatically move completed tasks into the recycle bin; uncompleting restores them
+        deleted: nextDone ? true : false,
+        deletedAt: nextDone ? nowIso : null,
       };
       let spawnedTask: TaskItem | null = null;
       let syncedLongPlanId: string | null = null;
@@ -2597,7 +2810,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               due: nextDue,
               done: false,
               completedAt: null,
-              createdAt: new Date().toISOString(),
+              createdAt: nowIso,
               deleted: false,
               deletedAt: null,
               subtasks: target.subtasks.map((s) => ({ ...s, id: uid(), done: false })),
@@ -2631,7 +2844,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           });
         }
 
-        return { ...prev, tasks: nextTasks, longPlans: nextLongPlans, meta: { updatedAt: new Date().toISOString() } };
+        return { ...prev, tasks: nextTasks, longPlans: nextLongPlans, meta: { updatedAt: nowIso } };
       });
 
       persistTask(id);
@@ -2655,9 +2868,9 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       }
       if (nextDone) {
-        triggerPet('praise', `任务「${target.title.slice(0, 18)}」搞定！干得漂亮！`);
+        triggerPet('praise', `任务「${target.title.slice(0, 18)}」搞定！已收入回收站！`);
       }
-      toast(nextDone ? '已完成，辛苦了' : '已恢复为进行中');
+      toast(nextDone ? '任务已完成，已自动移入回收站' : '已恢复为进行中');
     },
     [commitLocalState, enqueueDocSync, persistTask, toast, triggerPet],
   );
@@ -2695,11 +2908,13 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     (id: string) => {
       commitLocalState((prev) => ({
         ...prev,
-        tasks: prev.tasks.map((t) => (t.id === id ? { ...t, deleted: false, deletedAt: null } : t)),
+        tasks: prev.tasks.map((t) =>
+          t.id === id ? { ...t, deleted: false, deletedAt: null, done: false, completedAt: null } : t,
+        ),
         meta: { updatedAt: new Date().toISOString() },
       }));
       persistTask(id);
-      toast('任务已恢复');
+      toast('任务已从回收站恢复为进行中');
     },
     [commitLocalState, persistTask, toast],
   );
@@ -2717,6 +2932,24 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     },
     [commitLocalState, deleteDocSafe, toast],
   );
+
+  const emptyTaskTrash = useCallback(() => {
+    const trashedIds = stateRef.current.tasks.filter((t) => t.deleted).map((t) => t.id);
+    if (trashedIds.length === 0) return;
+    const trashedSet = new Set(trashedIds);
+    commitLocalState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.filter((t) => !trashedSet.has(t.id)),
+      meta: { updatedAt: new Date().toISOString() },
+    }));
+    const u = userRef.current;
+    if (u) {
+      trashedIds.forEach((id) => {
+        void deleteDocSafe(`tasks/${id}`, ['users', u.uid, 'tasks', id]);
+      });
+    }
+    toast(`已清空回收站（${trashedIds.length} 条任务）`);
+  }, [commitLocalState, deleteDocSafe, toast]);
 
   const moveTaskQuadrant = useCallback(
     (id: string, quadrant: TaskItem['quadrant']) => {
@@ -3733,6 +3966,9 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       getServerAuthHeaders,
       updateDailySheet,
       updateWeeklyGoal,
+      addMemo,
+      updateMemo,
+      deleteMemo,
       updateDayPlan,
       saveTask,
       toggleTask,
@@ -3740,6 +3976,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       softDeleteTask,
       restoreTask,
       deleteTaskForever,
+      emptyTaskTrash,
       moveTaskQuadrant,
       saveEvent,
       deleteEvent,
@@ -3816,6 +4053,9 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       getServerAuthHeaders,
       updateDailySheet,
       updateWeeklyGoal,
+      addMemo,
+      updateMemo,
+      deleteMemo,
       updateDayPlan,
       saveTask,
       toggleTask,
@@ -3823,6 +4063,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       softDeleteTask,
       restoreTask,
       deleteTaskForever,
+      emptyTaskTrash,
       moveTaskQuadrant,
       saveEvent,
       deleteEvent,

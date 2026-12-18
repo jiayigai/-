@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Clock, Edit3, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { useWorkbench } from '../context/WorkbenchContext';
-import { TaskModal } from '../components/Modals';
+import { ModalShell, TaskModal } from '../components/Modals';
 import type { TaskItem } from '../types/workbench';
 import { dueLabel, isOverdue, PRIORITY_NAMES, taskProgress } from '../utils/defaults';
 
@@ -17,6 +17,7 @@ export const TasksView: React.FC = () => {
     softDeleteTask,
     restoreTask,
     deleteTaskForever,
+    emptyTaskTrash,
   } = useWorkbench();
 
   const [filter, setFilter] = useState<TaskFilter>('all');
@@ -24,6 +25,8 @@ export const TasksView: React.FC = () => {
   const [sortBy, setSortBy] = useState<TaskSort>('due');
   const [search, setSearch] = useState('');
   const [editingTask, setEditingTask] = useState<Partial<TaskItem> | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
 
   const activeTasks = useMemo(() => state.tasks.filter((t) => !t.deleted), [state.tasks]);
   const trashCount = useMemo(() => state.tasks.filter((t) => t.deleted).length, [state.tasks]);
@@ -34,9 +37,13 @@ export const TasksView: React.FC = () => {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    let list = filter === 'trash' ? state.tasks.filter((t) => t.deleted) : [...activeTasks];
+    let list =
+      filter === 'trash'
+        ? state.tasks.filter((t) => t.deleted)
+        : filter === 'done'
+          ? state.tasks.filter((t) => t.done)
+          : [...activeTasks];
     if (filter === 'active') list = list.filter((t) => !t.done);
-    if (filter === 'done') list = list.filter((t) => t.done);
     if (filter === 'overdue') list = list.filter(isOverdue);
     if (selectedTag !== 'all' && filter !== 'trash') {
       list = list.filter((t) => (t.tags || []).includes(selectedTag));
@@ -70,15 +77,26 @@ export const TasksView: React.FC = () => {
       <div className="flex flex-wrap items-start justify-between gap-4 mb-6">
         <div>
           <h1 className="font-serif-display text-2xl font-bold text-[var(--ink)]">待办事项</h1>
-          <p className="text-xs text-[var(--muted)] mt-1">记录一切，实时同步至所有设备，也允许自己温和推进</p>
+          <p className="text-xs text-[var(--muted)] mt-1">已完成的任务会自动收纳进回收站，随时可恢复或一键清空</p>
         </div>
-        <button
-          type="button"
-          onClick={() => setEditingTask({})}
-          className="px-4 py-2 rounded-lg text-xs font-medium text-white bg-[var(--accent)] hover:opacity-90 inline-flex items-center gap-1.5 whitespace-nowrap"
-        >
-          <Plus className="w-4 h-4" /> 新建任务
-        </button>
+        <div className="flex items-center gap-2">
+          {filter === 'trash' && trashCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setConfirmEmptyTrash(true)}
+              className="px-3.5 py-2 rounded-lg border border-[var(--danger)]/40 bg-[var(--surface-strong)] text-xs font-medium text-[var(--danger)] hover:bg-[var(--danger)]/10 inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> 清空回收站 ({trashCount})
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setEditingTask({})}
+            className="px-4 py-2 rounded-lg text-xs font-medium text-white bg-[var(--accent)] hover:opacity-90 inline-flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" /> 新建任务
+          </button>
+        </div>
       </div>
 
       {/* Controls */}
@@ -160,7 +178,9 @@ export const TasksView: React.FC = () => {
               {filter === 'trash' ? '回收站是空的' : '没有符合条件的任务'}
             </h3>
             <p className="text-xs text-[var(--muted)] mb-4">
-              {filter === 'trash' ? '删除的任务会先暂存在这里，支持随时恢复' : '新建一个任务，或调整筛选条件'}
+              {filter === 'trash'
+                ? '已完成的任务与手动删除的任务都会暂存在回收站，支持随时恢复或彻底删除'
+                : '新建一个任务，或调整筛选条件'}
             </p>
             {filter !== 'trash' && (
               <button
@@ -176,7 +196,7 @@ export const TasksView: React.FC = () => {
           filtered.map((task) => {
             const overdue = isOverdue(task);
             const prog = taskProgress(task);
-            const isTrash = filter === 'trash';
+            const isTrash = filter === 'trash' || task.deleted;
 
             return (
               <article
@@ -220,6 +240,14 @@ export const TasksView: React.FC = () => {
 
                     {/* Clean unboxed metadata separated by typographic dots */}
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1.5 text-xs text-[var(--muted)]">
+                      {isTrash && (
+                        <>
+                          <span className={task.done ? 'text-[var(--accent-secondary)] font-medium' : 'text-[var(--muted)]'}>
+                            {task.done ? '已完成（自动归档）' : '已手动删除'}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                        </>
+                      )}
                       <span
                         className={`inline-flex items-center gap-1 tabular-nums ${
                           overdue || (!task.done && task.rolledOverFrom) ? 'text-[var(--danger)] font-medium' : ''
@@ -318,11 +346,7 @@ export const TasksView: React.FC = () => {
                         <button
                           type="button"
                           title="彻底删除"
-                          onClick={() => {
-                            if (window.confirm('彻底删除后无法恢复，确定继续吗？')) {
-                              deleteTaskForever(task.id);
-                            }
-                          }}
+                          onClick={() => setConfirmDeleteId(task.id)}
                           className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-[var(--danger)] hover:bg-[var(--surface-subtle)]"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -362,6 +386,60 @@ export const TasksView: React.FC = () => {
           onSave={saveTask}
           onClose={() => setEditingTask(null)}
         />
+      )}
+
+      {confirmDeleteId && (
+        <ModalShell title="确认彻底删除任务？" onClose={() => setConfirmDeleteId(null)}>
+          <p className="text-sm text-[var(--soft-ink)] leading-relaxed mb-5">
+            彻底删除后该任务将无法恢复，确定继续吗？
+          </p>
+          <div className="flex justify-end gap-2.5">
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteId(null)}
+              className="px-4 py-2 rounded-lg border border-[var(--line)] text-xs font-medium text-[var(--soft-ink)] hover:bg-[var(--surface-subtle)]"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                deleteTaskForever(confirmDeleteId);
+                setConfirmDeleteId(null);
+              }}
+              className="px-4 py-2 rounded-lg text-xs font-medium text-white bg-[var(--danger)] hover:opacity-90"
+            >
+              确认彻底删除
+            </button>
+          </div>
+        </ModalShell>
+      )}
+
+      {confirmEmptyTrash && (
+        <ModalShell title="确认清空回收站？" onClose={() => setConfirmEmptyTrash(false)}>
+          <p className="text-sm text-[var(--soft-ink)] leading-relaxed mb-5">
+            将永久删除回收站中的全部 {trashCount} 条任务（包括已完成的归档任务），清空后无法恢复。
+          </p>
+          <div className="flex justify-end gap-2.5">
+            <button
+              type="button"
+              onClick={() => setConfirmEmptyTrash(false)}
+              className="px-4 py-2 rounded-lg border border-[var(--line)] text-xs font-medium text-[var(--soft-ink)] hover:bg-[var(--surface-subtle)]"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                emptyTaskTrash();
+                setConfirmEmptyTrash(false);
+              }}
+              className="px-4 py-2 rounded-lg text-xs font-medium text-white bg-[var(--danger)] hover:opacity-90"
+            >
+              确认清空
+            </button>
+          </div>
+        </ModalShell>
       )}
     </div>
   );

@@ -1,7 +1,21 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowRight, BellRing, Check, ChevronLeft, ChevronRight, Edit3, Printer } from 'lucide-react';
+import {
+  ArrowRight,
+  BellRing,
+  CalendarPlus,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Edit3,
+  Grid2x2,
+  Maximize2,
+  Plus,
+  Printer,
+  Trash2,
+} from 'lucide-react';
 import { useWorkbench } from '../context/WorkbenchContext';
 import { EventModal, TaskModal } from '../components/Modals';
+import { GeminiCommandBar } from '../components/GeminiCommandAssistant';
 import type { CalendarEvent, ScoreRoutine, TaskItem } from '../types/workbench';
 import {
   addDays,
@@ -70,12 +84,19 @@ const CORE_HABITS: CoreHabitDef[] = [
   },
 ];
 
-export const HomeView: React.FC = () => {
+interface HomeViewProps {
+  onOpenAiAssistant?: () => void;
+}
+
+export const HomeView: React.FC<HomeViewProps> = ({ onOpenAiAssistant }) => {
   const {
     state,
     setPage,
     updateDailySheet,
     updateWeeklyGoal,
+    addMemo,
+    updateMemo,
+    deleteMemo,
     saveTask,
     toggleTask,
     saveEvent,
@@ -97,6 +118,24 @@ export const HomeView: React.FC = () => {
   const [editingTask, setEditingTask] = useState<Partial<TaskItem> | null>(null);
   const [editingEvent, setEditingEvent] = useState<Partial<CalendarEvent> | null>(null);
   const [newTodoDrafts, setNewTodoDrafts] = useState<Record<number, string>>({});
+  const [newMemoDraft, setNewMemoDraft] = useState('');
+
+  const MAX_HOME_MEMO_ROWS = 4;
+  const persistentMemos = state.memos || [];
+  const visibleMemos = persistentMemos.slice(0, MAX_HOME_MEMO_ROWS);
+  const totalMemoLines = persistentMemos.reduce(
+    (sum, m) => sum + Math.max(1, m.content.split(/\r?\n/).length),
+    0,
+  );
+  const memoOverflows = persistentMemos.length > MAX_HOME_MEMO_ROWS || totalMemoLines > MAX_HOME_MEMO_ROWS;
+
+  const handleQuickAddMemo = () => {
+    const trimmed = newMemoDraft.trim();
+    if (!trimmed) return;
+    addMemo(trimmed);
+    setNewMemoDraft('');
+    toast('已加入备忘录（永久保留）');
+  };
 
   const jumpDate = (nextDate: string) => {
     if (!nextDate) return;
@@ -246,6 +285,9 @@ export const HomeView: React.FC = () => {
           <span>打印 / 存为 PDF</span>
         </button>
       </div>
+
+      {/* Multimodal Gemini AI Quick Command Bar (text / voice / image) */}
+      <GeminiCommandBar onOpenModal={onOpenAiAssistant} />
 
       {/* Printable A4 Paper Sheet */}
       <section
@@ -691,24 +733,162 @@ export const HomeView: React.FC = () => {
               </div>
             </section>
 
-            {/* Memo (formerly 随手记) */}
+            {/* Persistent Numbered Memo (never disappears unless explicitly deleted) */}
             <section className="pt-3 border-t border-[var(--paper-rule)] flex-1 flex flex-col">
               <div className="flex items-center gap-2 mb-2">
                 <span className="w-2 h-2 bg-[var(--paper-accent)] shrink-0" />
                 <h2 className="text-xs font-bold tracking-wider">备忘录</h2>
-                <span className="ml-auto text-[10px] tracking-[0.2em] text-[var(--paper-muted)] uppercase">
-                  Memo
-                </span>
+                {persistentMemos.length > 0 && (
+                  <span className="text-[10px] font-mono-num text-[var(--paper-muted)]">
+                    {persistentMemos.length} 条
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPage('memos')}
+                  title="打开全屏备忘录"
+                  className="no-print ml-auto inline-flex items-center gap-1 text-[10px] font-medium text-[var(--paper-accent)] hover:underline"
+                >
+                  <Maximize2 className="w-3 h-3" /> 全屏备忘录
+                </button>
               </div>
-              <textarea
-                rows={4}
-                value={daily.notes}
-                onChange={(e) =>
-                  updateDailySheet(t, (s) => ({ ...s, notes: e.target.value }))
-                }
-                placeholder="小事、提醒、长期计划的推进记录…"
-                className="flex-1 w-full bg-transparent border-0 border-b border-dashed border-[var(--paper-line)] py-1 text-xs leading-7 resize-y focus:outline-none"
-              />
+
+              <div className="space-y-0.5 flex-1">
+                {visibleMemos.map((memo, idx) => {
+                  const firstLine = memo.content.split(/\r?\n/)[0] || memo.content;
+                  const isMultiLine = memo.content.includes('\n');
+                  return (
+                    <div
+                      key={memo.id}
+                      className="group grid grid-cols-[20px_1fr_auto] gap-1.5 items-center py-1 border-b border-dashed border-[var(--paper-line)]"
+                    >
+                      <span className="font-mono-num text-[11px] font-semibold text-[var(--paper-accent)]">
+                        {idx + 1}.
+                      </span>
+                      {isMultiLine ? (
+                        <button
+                          type="button"
+                          onClick={() => setPage('memos')}
+                          title="多行备忘，点击进入全屏备忘录查看编辑"
+                          className="text-left text-xs truncate text-[var(--paper-ink)] hover:text-[var(--paper-accent)]"
+                        >
+                          {firstLine}…
+                        </button>
+                      ) : (
+                        <input
+                          key={`${memo.id}-${memo.updatedAt}`}
+                          defaultValue={memo.content}
+                          onBlur={(e) => {
+                            const nextVal = e.target.value.trim();
+                            if (!nextVal) {
+                              e.target.value = memo.content;
+                            } else if (nextVal !== memo.content) {
+                              updateMemo(memo.id, nextVal);
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                          }}
+                          className="w-full min-w-0 bg-transparent text-xs focus:outline-none"
+                        />
+                      )}
+                      <div className="no-print flex items-center gap-0.5 opacity-80 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity shrink-0">
+                        <button
+                          type="button"
+                          title="加入日程"
+                          aria-label={`将第 ${idx + 1} 条备忘加入日程`}
+                          onClick={() =>
+                            setEditingEvent({
+                              title: firstLine.slice(0, 80),
+                              date: t,
+                              start: '',
+                              end: '',
+                              note: memo.content,
+                              color: 'rose',
+                            })
+                          }
+                          className="p-1 rounded text-[var(--paper-muted)] hover:text-[var(--paper-accent)] hover:bg-[var(--paper-accent-soft)]"
+                        >
+                          <CalendarPlus className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title="加入四象限"
+                          aria-label={`将第 ${idx + 1} 条备忘加入四象限`}
+                          onClick={() =>
+                            setEditingTask({
+                              title: firstLine.slice(0, 120),
+                              due: t,
+                              time: '',
+                              note: memo.content,
+                              quadrant: 'q1',
+                              priority: 'high',
+                              tags: ['备忘录'],
+                            })
+                          }
+                          className="p-1 rounded text-[var(--paper-muted)] hover:text-[var(--paper-accent)] hover:bg-[var(--paper-accent-soft)]"
+                        >
+                          <Grid2x2 className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title="删除备忘"
+                          aria-label={`删除第 ${idx + 1} 条备忘`}
+                          onClick={() => deleteMemo(memo.id)}
+                          className="p-1 rounded text-[var(--paper-muted)] hover:text-[var(--danger)] hover:bg-[var(--paper-accent-soft)]"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {/* Quick Add Row */}
+                <div className="no-print grid grid-cols-[20px_1fr_auto] gap-1.5 items-center py-1 border-b border-dashed border-[var(--paper-line)]">
+                  <span className="font-mono-num text-[10px] text-[var(--paper-muted)]">
+                    {persistentMemos.length + 1}.
+                  </span>
+                  <input
+                    value={newMemoDraft}
+                    onChange={(e) => setNewMemoDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleQuickAddMemo();
+                      }
+                    }}
+                    placeholder="记一条备忘，回车添加（不删不消失）…"
+                    className="w-full min-w-0 bg-transparent text-xs focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={!newMemoDraft.trim()}
+                    onClick={handleQuickAddMemo}
+                    aria-label="添加备忘"
+                    className="p-1 rounded text-[var(--paper-accent)] hover:bg-[var(--paper-accent-soft)] disabled:opacity-35"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {memoOverflows ? (
+                <button
+                  type="button"
+                  onClick={() => setPage('memos')}
+                  className="no-print mt-2 w-full rounded-md border border-[var(--paper-accent)]/40 bg-[var(--paper-accent-soft)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--paper-accent)] hover:opacity-90 flex items-center justify-between transition-opacity"
+                >
+                  <span>
+                    已超出 {MAX_HOME_MEMO_ROWS} 行（共 {persistentMemos.length} 条）· 查看全屏备忘录
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                </button>
+              ) : (
+                <p className="no-print text-[10px] text-[var(--paper-muted)] mt-1.5">
+                  永久保留除非主动删除 · 悬停条目可一键加入日程或四象限
+                </p>
+              )}
             </section>
           </div>
         </div>

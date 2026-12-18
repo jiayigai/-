@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createMarketService } from './server/marketService.ts';
+import { runWorkbenchAiCommand } from './server/geminiService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1695,6 +1696,81 @@ async function startServer() {
     } catch (err) {
       console.error('POST /api/market/portfolio/dividend failed:', err);
       res.status(500).json({ error: '保存红利低波100股息率失败' });
+    }
+  });
+
+  // Per-IP rate limiter for AI workbench commands (30 requests / 10 min)
+  const aiAttempts = new Map<string, { count: number; resetAt: number }>();
+  const checkAiRateLimit = (ip: string): boolean => {
+    const now = Date.now();
+    const entry = aiAttempts.get(ip);
+    if (!entry || entry.resetAt <= now) {
+      aiAttempts.set(ip, { count: 1, resetAt: now + 10 * 60 * 1000 });
+      return true;
+    }
+    if (entry.count >= 30) return false;
+    entry.count += 1;
+    return true;
+  };
+  setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of aiAttempts.entries()) {
+      if (v.resetAt <= now) aiAttempts.delete(k);
+    }
+  }, 5 * 60 * 1000).unref();
+
+  app.post('/api/ai/workbench-command', async (req, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkAiRateLimit(ip)) {
+      res.status(429).json({ error: '指令发送过于频繁，请稍后再试' });
+      return;
+    }
+
+    // When deployed on a passphrase-protected self-hosted server, require Bearer auth
+    const authInfo = await getAuthStatus();
+    if (authInfo.configured) {
+      const token = extractBearerToken(req);
+      if (!verifySessionToken(token, 'workbench-owner')) {
+        res.status(401).json({ error: '请先在「同步设置」中连接自有服务器同步口令后再使用 AI 指令' });
+        return;
+      }
+    }
+
+    try {
+      const result = await runWorkbenchAiCommand(req.body);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const statusCode = (err as { statusCode?: number; status?: number })?.statusCode ||
+        (err as { status?: number })?.status;
+
+      if (msg === 'GEMINI_API_KEY_MISSING') {
+        res.status(503).json({
+          error: '服务器尚未配置 GEMINI_API_KEY，请在 AI Studio 的 Settings > Secrets 或服务器 .env 中配置后重试',
+        });
+        return;
+      }
+      if (/PERMISSION_DENIED|API_KEY_INVALID|403/i.test(msg)) {
+        res.status(403).json({
+          error: 'Gemini API 密钥无效或权限不足，请检查 Settings > Secrets 或服务器 .env 中的 GEMINI_API_KEY',
+        });
+        return;
+      }
+      if (/RESOURCE_EXHAUSTED|429/i.test(msg)) {
+        res.status(429).json({
+          error: 'Gemini API 配额已达上限，请稍后再试或在 Settings > Secrets 中检查账单配额',
+        });
+        return;
+      }
+      if (
+        statusCode === 400 ||
+        /格式无效|过长|最多附加|仅支持|过大|编码数据无效|请输入指令/.test(msg)
+      ) {
+        res.status(400).json({ error: msg });
+        return;
+      }
+      console.error('POST /api/ai/workbench-command failed:', err);
+      res.status(502).json({ error: 'Gemini 解析指令失败，请稍后重试' });
     }
   });
 

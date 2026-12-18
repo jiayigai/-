@@ -23,6 +23,7 @@ import {
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { AccentKey } from '../types/workbench';
 import { downloadFile, parseBackupJsonText, STORAGE_KEY, today } from '../utils/defaults';
+import { isCapacitorNative } from '../utils/serverEndpoint';
 import { PWAInstallButton } from '../components/PWAControls';
 import { ModalShell } from '../components/Modals';
 
@@ -86,6 +87,7 @@ export const SettingsView: React.FC = () => {
   const [serverUrlDraft, setServerUrlDraft] = useState(syncServerUrl);
   const [serverBusy, setServerBusy] = useState(false);
   const [busy, setBusy] = useState(false);
+  const isNativeApp = isCapacitorNative();
 
   const storageInfo = useMemo(() => {
     const raw = localStorage.getItem(STORAGE_KEY) || '';
@@ -307,8 +309,15 @@ export const SettingsView: React.FC = () => {
         </form>
 
         {!serverSyncAvailable && serverSyncState !== 'checking' && (
-          <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2.5 text-xs text-[var(--muted)] leading-relaxed">
-            当前处于离线状态或暂未连上同步服务器，所有备忘录、待办、日程、习惯打分与购物清单均已保存在本机，可照常离线打开编辑；恢复网络后将自动重连并同步。
+          <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2.5 text-xs text-[var(--muted)] leading-relaxed space-y-1">
+            <p>
+              当前处于离线状态或暂未连上同步服务器，所有备忘录、待办、日程、习惯打分与购物清单均已保存在本机，可照常离线打开编辑；恢复网络后将自动重连并同步。
+            </p>
+            {isNativeApp && (
+              <p className="text-[var(--soft-ink)]">
+                APK 连不上服务器时请确认：① 上方地址填的是 <span className="font-mono-num">http://123.56.158.86:3000</span>；② 服务器已拉取最新代码并重启（包含 APK 跨域放行）且防火墙已放行 3000 端口。
+              </p>
+            )}
           </div>
         )}
 
@@ -567,6 +576,12 @@ export const SettingsView: React.FC = () => {
         {user && syncStatus === 'error' && syncError && (
           <div className="rounded-lg border border-[var(--danger)]/40 bg-[var(--danger)]/8 px-3.5 py-2.5 text-xs text-[var(--danger)] leading-relaxed">
             {syncError}
+          </div>
+        )}
+
+        {isNativeApp && !user && (
+          <div className="rounded-lg border border-[var(--accent)]/35 bg-[var(--surface)] px-3.5 py-2.5 text-xs text-[var(--soft-ink)] leading-relaxed">
+            提示：Android 打包 APK 内置浏览器会被 Google 拦截 OAuth 弹窗登录，手机 App 端请直接使用上方的「自有服务器实时同步」（地址填你的服务器 <span className="font-mono-num">http://123.56.158.86:3000</span> + 同步口令）即可毫秒级云同步。
           </div>
         )}
 

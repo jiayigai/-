@@ -6,6 +6,7 @@ import type {
   HabitScoreState,
   LongPlan,
   LongPlanRoutine,
+  MemoItem,
   MicroBreakState,
   OversleepTier,
   PriorityLevel,
@@ -403,6 +404,12 @@ export const DEFAULT_SHOPPING_TUPLES: Array<[string, string, string, boolean]> =
   ['鞋子收纳袋', '日用护理与健康事项', '鞋履收纳防尘', false],
   ['除臭喷雾', '日用护理与健康事项', '鞋履除味护理', false],
   ['发膜', '日用护理与健康事项', '头发护理', false],
+  ['龙口粉丝', '食材', '主食杂粮与粉丝', false],
+  ['银耳木耳', '食材', '干货菌菇', false],
+  ['蓬松干发喷雾', '日用护理与健康事项', '头发护理', false],
+  ['榉木碗自制', '厨房用品与调料', '自制餐具', false],
+  ['冷冻巴沙鱼柳', '食材', '冷冻肉类与海鲜', false],
+  ['黑鱼片', '食材', '冷冻肉类与海鲜', false],
 ];
 
 export function defaultShoppingList(): ShoppingItem[] {
@@ -1182,6 +1189,7 @@ export function seedState(): WorkbenchState {
     longPlans: [],
     weeklyGoals: { [weekStartOf(t)]: '' },
     daily: {},
+    memos: [],
     habitScore: defaultHabitScoreState(),
     microBreak: defaultMicroBreakState(),
     shoppingList: defaultShoppingList(),
@@ -1200,6 +1208,7 @@ export function blankState(): WorkbenchState {
     longPlans: [],
     weeklyGoals: {},
     daily: {},
+    memos: [],
     habitScore: defaultHabitScoreState(),
     microBreak: defaultMicroBreakState(),
     shoppingList: [],
@@ -1214,6 +1223,7 @@ export function isWorkbenchState(value: unknown): value is Partial<WorkbenchStat
     Array.isArray(v.shoppingList) ||
     Array.isArray(v.events) ||
     Array.isArray(v.longPlans) ||
+    Array.isArray(v.memos) ||
     (typeof v.plans === 'object' && v.plans !== null && !Array.isArray(v.plans)) ||
     (typeof v.daily === 'object' && v.daily !== null && !Array.isArray(v.daily)) ||
     (typeof v.habitScore === 'object' && v.habitScore !== null && !Array.isArray(v.habitScore))
@@ -1412,6 +1422,50 @@ export function normalizeState(parsed: Partial<WorkbenchState>): WorkbenchState 
         }))
     : defaults.shoppingList;
 
+  const memoIds = new Set<string>();
+  let memos: MemoItem[] = [];
+  if (Array.isArray(parsed.memos)) {
+    memos = parsed.memos
+      .filter((m: unknown) => Boolean(m && typeof m === 'object'))
+      .map((m: any) => {
+        const content = String(m.content ?? m.text ?? '').trim().slice(0, 4000);
+        const createdAt = toOptIsoStr(m.createdAt) || new Date().toISOString();
+        const updatedAt = toOptIsoStr(m.updatedAt) || createdAt;
+        return {
+          id: dedupeId(memoIds, m.id, 'memo'),
+          content,
+          createdAt,
+          updatedAt,
+        };
+      })
+      .filter((m) => m.content.length > 0);
+  } else {
+    // One-time seamless migration from legacy per-day daily.notes into persistent memos
+    const seenContent = new Set<string>();
+    const migrated: MemoItem[] = [];
+    Object.keys(daily)
+      .sort()
+      .forEach((dateStr) => {
+        const rawNotes = String(daily[dateStr]?.notes || '').trim();
+        if (!rawNotes) return;
+        rawNotes.split(/\r?\n/).forEach((rawLine, idx) => {
+          const cleaned = rawLine.trim().replace(/^\d+[\.、\)]\s*/, '').trim();
+          if (!cleaned) return;
+          const key = cleaned.toLowerCase();
+          if (seenContent.has(key)) return;
+          seenContent.add(key);
+          const ts = `${dateStr}T09:00:${pad(idx % 60)}.000Z`;
+          migrated.push({
+            id: dedupeId(memoIds, `memo_mig_${dateStr}_${idx}`, 'memo'),
+            content: cleaned.slice(0, 4000),
+            createdAt: ts,
+            updatedAt: ts,
+          });
+        });
+      });
+    memos = migrated;
+  }
+
   return {
     version: 2,
     tasks,
@@ -1420,6 +1474,7 @@ export function normalizeState(parsed: Partial<WorkbenchState>): WorkbenchState 
     longPlans,
     weeklyGoals: isMap(parsed.weeklyGoals) ? parsed.weeklyGoals : {},
     daily,
+    memos,
     habitScore: normalizeHabitScore(parsed.habitScore),
     microBreak: normalizeMicroBreak(parsed.microBreak),
     shoppingList,
@@ -1794,6 +1849,28 @@ export function mergeWorkbenchStates(current: WorkbenchState, incoming: Workbenc
     if (!mbTaskMap.has(t.id)) mbTaskMap.set(t.id, t);
   });
 
+  // 9. Persistent Memos: union by id + normalized content
+  const memoByContent = new Map<string, MemoItem>();
+  const usedMemoIds = new Set<string>();
+  const registerMemo = (m: MemoItem) => {
+    const cKey = m.content.trim().toLowerCase();
+    if (!cKey) return;
+    const existing = memoByContent.get(cKey);
+    if (existing) {
+      memoByContent.set(cKey, {
+        ...existing,
+        updatedAt: (m.updatedAt || '') > (existing.updatedAt || '') ? m.updatedAt : existing.updatedAt,
+      });
+      return;
+    }
+    let nextId = sanitizeDocId(m.id, 'memo', 110);
+    if (usedMemoIds.has(nextId)) nextId = `memo_${uid()}`;
+    usedMemoIds.add(nextId);
+    memoByContent.set(cKey, { ...m, id: nextId });
+  };
+  (current.memos || []).forEach(registerMemo);
+  (incoming.memos || []).forEach(registerMemo);
+
   return normalizeState({
     ...current,
     tasks: Array.from(taskById.values()),
@@ -1801,6 +1878,7 @@ export function mergeWorkbenchStates(current: WorkbenchState, incoming: Workbenc
     events: Array.from(eventByKey.values()),
     longPlans: Array.from(longPlanByTitle.values()),
     daily: mergedDaily,
+    memos: Array.from(memoByContent.values()),
     plans: mergedPlans,
     weeklyGoals: mergedWeeklyGoals,
     habitScore: {

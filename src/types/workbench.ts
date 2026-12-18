@@ -1,5 +1,6 @@
 export type NavPageId =
   | 'home'
+  | 'memos'
   | 'market'
   | 'tasks'
   | 'quadrants'
@@ -142,6 +143,13 @@ export interface DailySheetData {
   focus: number;
   mood: string;
   gratitude: string;
+}
+
+export interface MemoItem {
+  id: string;
+  content: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ScoreWeights {
@@ -415,6 +423,7 @@ export interface WorkbenchState {
   longPlans: LongPlan[];
   weeklyGoals: Record<string, string>;
   daily: Record<string, DailySheetData>;
+  memos: MemoItem[];
   habitScore: HabitScoreState;
   microBreak: MicroBreakState;
   shoppingList: ShoppingItem[];

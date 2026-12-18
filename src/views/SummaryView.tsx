@@ -81,7 +81,8 @@ export const SummaryView: React.FC = () => {
   const ws = weekStartOf(t);
 
   const metrics = useMemo(() => {
-    const activeTasks = state.tasks.filter((x) => !x.deleted);
+    // Include completed tasks even after they auto-move into the recycle bin; only exclude manually deleted unfinished tasks
+    const activeTasks = state.tasks.filter((x) => !x.deleted || x.done);
     const totalDone = activeTasks.filter((x) => x.done).length;
 
     const weekEnd = addDays(ws, 6);
