@@ -57,7 +57,7 @@ export default defineConfig(() => {
           globIgnores: ['**/assets/aistudio/**'],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),

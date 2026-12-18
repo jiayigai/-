@@ -6,7 +6,30 @@ import { isCapacitorNative } from './utils/serverEndpoint';
 import './index.css';
 
 if (typeof window !== 'undefined' && !isCapacitorNative() && 'serviceWorker' in navigator) {
-  registerSW({ immediate: true });
+  if (import.meta.env.DEV) {
+    // Clear any previously registered dev service worker so preview immediately shows new updates
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+      .catch(() => undefined);
+  } else {
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let reloadedForUpdate = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadController && !reloadedForUpdate) {
+        reloadedForUpdate = true;
+        window.location.reload();
+      }
+    });
+    registerSW({
+      immediate: true,
+      onRegisteredSW(_swUrl, registration) {
+        if (registration) {
+          void registration.update().catch(() => undefined);
+        }
+      },
+    });
+  }
 }
 
 const isLiubaiRoute =
