@@ -50,6 +50,7 @@ import type {
   ScoreRecord,
   ShoppingItem,
   TaskItem,
+  TaskProgressStep,
   WorkbenchSettings,
   WorkbenchState,
 } from '../types/workbench';
@@ -78,6 +79,7 @@ import {
   normalizeMicroBreak,
   normalizeScoreRecord,
   normalizeState,
+  normalizeTaskProgress,
   planCovers,
   saveAutoBackup,
   saveLocalState,
@@ -194,6 +196,7 @@ interface WorkbenchContextValue {
   // Tasks
   saveTask: (task: TaskItem) => void;
   toggleTask: (id: string) => void;
+  setTaskProgress: (id: string, step: TaskProgressStep) => void;
   toggleSubtask: (taskId: string, subId: string) => void;
   softDeleteTask: (id: string) => void;
   restoreTask: (id: string) => void;
@@ -793,6 +796,8 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       })),
       focusMinutes: Math.max(0, Math.min(100000, Number(task.focusMinutes) || 0)),
     };
+    const normalizedProg = normalizeTaskProgress(task.progress);
+    if (normalizedProg !== undefined) base.progress = normalizedProg;
     if (task.recurrenceSourceId) base.recurrenceSourceId = clampStr(task.recurrenceSourceId, 128);
     if (task.recurrenceDate) base.recurrenceDate = clampStr(task.recurrenceDate, 10);
     if (task.rolledOverFrom && /^\d{4}-\d{2}-\d{2}$/.test(task.rolledOverFrom)) {
@@ -1318,6 +1323,9 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 repeat: d.repeat || 'none',
                 quadrant: d.quadrant || 'q2',
                 done: Boolean(d.done),
+                ...(normalizeTaskProgress(d.progress) !== undefined
+                  ? { progress: normalizeTaskProgress(d.progress) }
+                  : {}),
                 completedAt: d.completedAt || null,
                 createdAt: d.createdAt?.toDate ? d.createdAt.toDate().toISOString() : new Date().toISOString(),
                 deleted: Boolean(d.deleted),
@@ -2788,6 +2796,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const updatedTask: TaskItem = {
         ...target,
         done: nextDone,
+        progress: nextDone ? 100 : target.progress === 100 ? 0 : target.progress ?? 0,
         completedAt: nextDone ? nowIso : null,
         // Automatically move completed tasks into the recycle bin; uncompleting restores them
         deleted: nextDone ? true : false,
@@ -2815,6 +2824,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               id: uid(),
               due: nextDue,
               done: false,
+              progress: 0,
               completedAt: null,
               createdAt: nowIso,
               deleted: false,
@@ -2881,6 +2891,47 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [commitLocalState, enqueueDocSync, persistTask, toast, triggerPet],
   );
 
+  const setTaskProgress = useCallback(
+    (id: string, step: TaskProgressStep) => {
+      const target = stateRef.current.tasks.find((t) => t.id === id);
+      if (!target) return;
+      if (step === 100) {
+        if (!target.done) {
+          toggleTask(id);
+        }
+        return;
+      }
+      const nextStep: TaskProgressStep =
+        !target.done && target.progress === step ? 0 : step;
+      const nowIso = new Date().toISOString();
+      commitLocalState((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) =>
+          t.id !== id
+            ? t
+            : {
+                ...t,
+                progress: nextStep,
+                done: false,
+                completedAt: null,
+                deleted: false,
+                deletedAt: null,
+              },
+        ),
+        meta: { updatedAt: nowIso },
+      }));
+      persistTask(id);
+      const labels: Record<number, string> = {
+        0: '进度已重置为 0%',
+        25: '已推进至 1/4（25%）',
+        50: '已推进至 1/2（50%）',
+        75: '已推进至 3/4（75%），胜利在望',
+      };
+      toast(labels[nextStep] || `进度已更新为 ${nextStep}%`);
+    },
+    [commitLocalState, persistTask, toast, toggleTask],
+  );
+
   const toggleSubtask = useCallback(
     (taskId: string, subId: string) => {
       commitLocalState((prev) => ({
@@ -2915,7 +2966,16 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       commitLocalState((prev) => ({
         ...prev,
         tasks: prev.tasks.map((t) =>
-          t.id === id ? { ...t, deleted: false, deletedAt: null, done: false, completedAt: null } : t,
+          t.id === id
+            ? {
+                ...t,
+                deleted: false,
+                deletedAt: null,
+                done: false,
+                progress: t.progress === 100 ? 0 : t.progress ?? 0,
+                completedAt: null,
+              }
+            : t,
         ),
         meta: { updatedAt: new Date().toISOString() },
       }));
@@ -4018,6 +4078,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       updateDayPlan,
       saveTask,
       toggleTask,
+      setTaskProgress,
       toggleSubtask,
       softDeleteTask,
       restoreTask,
@@ -4106,6 +4167,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       updateDayPlan,
       saveTask,
       toggleTask,
+      setTaskProgress,
       toggleSubtask,
       softDeleteTask,
       restoreTask,

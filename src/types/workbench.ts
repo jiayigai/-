@@ -13,6 +13,7 @@ export type NavPageId =
 
 export type AccentKey = 'rose' | 'sage' | 'lavender' | 'sand';
 export type PriorityLevel = 'high' | 'medium' | 'low';
+export type TaskProgressStep = 0 | 25 | 50 | 75 | 100;
 export type RepeatRule = 'none' | 'daily' | 'weekly' | 'monthly';
 export type QuadrantKey = 'q1' | 'q2' | 'q3' | 'q4';
 export type DayPeriod = 'morning' | 'afternoon' | 'evening';
@@ -59,6 +60,7 @@ export interface TaskItem {
   repeat: RepeatRule;
   quadrant: QuadrantKey;
   done: boolean;
+  progress?: TaskProgressStep;
   completedAt: string | null;
   createdAt: string;
   deleted: boolean;
@@ -204,6 +206,8 @@ export interface ScoreWeights {
   emotion2: number;
   emotion3: number;
   declutter: number;
+  cleanDay: number;
+  cleanComeback: number;
   clean7: number;
   clean30: number;
   weeklyDiligence: number;
@@ -294,6 +298,7 @@ export interface ScoreMind {
 }
 
 export interface ScoreBonus {
+  cleanDay?: boolean;
   clean7: boolean;
   clean30: boolean;
   weeklyDiligence: boolean;

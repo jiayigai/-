@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Download,
   Lock,
+  PictureInPicture2,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -12,6 +13,7 @@ import {
   ScanSearch,
   Terminal,
 } from 'lucide-react';
+import { dispatchMarketMiniEvent } from '../components/MarketMiniWidget';
 import { useWorkbench } from '../context/WorkbenchContext';
 import {
   clonePortfolioState,
@@ -666,7 +668,16 @@ export const MarketWatchView: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => dispatchMarketMiniEvent('pip')}
+            title="弹出桌面置顶小窗（Chrome/Edge 桌面端支持跨软件置顶，其他环境自动切换为页内可拖动悬浮小窗）"
+            className="px-3.5 py-2 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent)]/10 text-xs font-medium text-[var(--accent-deep)] hover:bg-[var(--accent)]/15 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+          >
+            <PictureInPicture2 className="w-3.5 h-3.5" />
+            <span>桌面小窗</span>
+          </button>
           <button
             type="button"
             onClick={() => setShowScriptGuide((v) => !v)}

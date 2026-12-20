@@ -23,7 +23,7 @@ import {
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { AccentKey } from '../types/workbench';
 import { downloadFile, parseBackupJsonText, STORAGE_KEY, today } from '../utils/defaults';
-import { isCapacitorNative } from '../utils/serverEndpoint';
+import { DEFAULT_APK_SYNC_SERVER_URL, isCapacitorNative } from '../utils/serverEndpoint';
 import { PWAInstallButton } from '../components/PWAControls';
 import { ModalShell } from '../components/Modals';
 import { ObsidianSyncCard } from '../components/ObsidianSyncCard';
@@ -85,7 +85,7 @@ export const SettingsView: React.FC = () => {
   const [serverPassphrase, setServerPassphrase] = useState('');
   const [serverPassphraseConfirm, setServerPassphraseConfirm] = useState('');
   const [serverConnectMode, setServerConnectMode] = useState<'merge' | 'pull' | 'push'>('merge');
-  const [serverUrlDraft, setServerUrlDraft] = useState(syncServerUrl);
+  const [serverUrlDraft, setServerUrlDraft] = useState(syncServerUrl || DEFAULT_APK_SYNC_SERVER_URL);
   const [serverBusy, setServerBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const isNativeApp = isCapacitorNative();
@@ -289,10 +289,11 @@ export const SettingsView: React.FC = () => {
         >
           <span className="text-xs font-medium text-[var(--soft-ink)] whitespace-nowrap">同步服务器地址</span>
           <input
-            type="url"
+            type="text"
+            inputMode="url"
             value={serverUrlDraft}
             onChange={(e) => setServerUrlDraft(e.target.value)}
-            placeholder="网页端留空即当前网址；APK 默认 http://123.56.158.86:3000"
+            placeholder={DEFAULT_APK_SYNC_SERVER_URL}
             className="flex-1 min-w-[200px] min-h-[34px] rounded-lg border border-[var(--line)] bg-[var(--surface-strong)] px-2.5 py-1.5 text-xs font-mono-num text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
           />
           <button
@@ -302,6 +303,14 @@ export const SettingsView: React.FC = () => {
           >
             保存并检测
           </button>
+          {typeof window !== 'undefined' &&
+            window.location.protocol === 'https:' &&
+            serverUrlDraft.trim().toLowerCase().startsWith('http://') && (
+              <span className="w-full text-[11px] text-[var(--muted)]">
+                提示：当前为 HTTPS 预览页，浏览器会拦截对纯 HTTP IP 的跨站请求；请直接在浏览器打开{' '}
+                <span className="font-mono-num">{DEFAULT_APK_SYNC_SERVER_URL}</span> 或在安卓 APK 中连接。
+              </span>
+            )}
           {hasPendingServerChanges && (
             <span className="w-full text-[11px] text-[var(--accent-deep)]">
               本机有离线改动待同步，联网并解锁同步后将自动安全合并上传（备忘录、待办、日程、打分与清单离线均可正常使用）。

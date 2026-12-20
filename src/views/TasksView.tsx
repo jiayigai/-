@@ -2,17 +2,25 @@ import React, { useMemo, useState } from 'react';
 import { Check, Clock, Edit3, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { useWorkbench } from '../context/WorkbenchContext';
 import { ModalShell, TaskModal } from '../components/Modals';
-import type { TaskItem } from '../types/workbench';
-import { dueLabel, isOverdue, PRIORITY_NAMES, taskProgress } from '../utils/defaults';
+import type { TaskItem, TaskProgressStep } from '../types/workbench';
+import { compareTasksDefault, dueLabel, isOverdue, PRIORITY_NAMES, taskProgress } from '../utils/defaults';
 
 type TaskFilter = 'all' | 'active' | 'done' | 'overdue' | 'trash';
-type TaskSort = 'due' | 'created' | 'priority';
+type TaskSort = 'smart' | 'due' | 'created' | 'progress';
+
+const PROGRESS_STAGES: Array<{ step: TaskProgressStep; short: string; label: string }> = [
+  { step: 25, short: '¼', label: '四分之一 (25%)' },
+  { step: 50, short: '½', label: '二分之一 (50%)' },
+  { step: 75, short: '¾', label: '四分之三 (75%)' },
+  { step: 100, short: '完成', label: '全部完成 (100%)' },
+];
 
 export const TasksView: React.FC = () => {
   const {
     state,
     saveTask,
     toggleTask,
+    setTaskProgress,
     toggleSubtask,
     softDeleteTask,
     restoreTask,
@@ -22,7 +30,7 @@ export const TasksView: React.FC = () => {
 
   const [filter, setFilter] = useState<TaskFilter>('all');
   const [selectedTag, setSelectedTag] = useState<string>('all');
-  const [sortBy, setSortBy] = useState<TaskSort>('due');
+  const [sortBy, setSortBy] = useState<TaskSort>('smart');
   const [search, setSearch] = useState('');
   const [editingTask, setEditingTask] = useState<Partial<TaskItem> | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -53,13 +61,14 @@ export const TasksView: React.FC = () => {
         `${t.title} ${t.note} ${(t.tags || []).join(' ')}`.toLowerCase().includes(q),
       );
     }
-    const pOrder = { high: 0, medium: 1, low: 2 };
     list.sort(
-      sortBy === 'created'
-        ? (a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')
-        : sortBy === 'priority'
-          ? (a, b) => pOrder[a.priority] - pOrder[b.priority]
-          : (a, b) => (a.due || '9999').localeCompare(b.due || '9999') || a.time.localeCompare(b.time),
+      sortBy === 'smart'
+        ? compareTasksDefault
+        : sortBy === 'created'
+          ? (a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')
+          : sortBy === 'progress'
+            ? (a, b) => taskProgress(b) - taskProgress(a) || compareTasksDefault(a, b)
+            : (a, b) => (a.due || '9999').localeCompare(b.due || '9999') || a.time.localeCompare(b.time) || taskProgress(b) - taskProgress(a),
     );
     return list;
   }, [activeTasks, filter, search, selectedTag, sortBy, state.tasks]);
@@ -133,9 +142,10 @@ export const TasksView: React.FC = () => {
           onChange={(e) => setSortBy(e.target.value as TaskSort)}
           className="rounded-lg border border-[var(--line)] bg-[var(--surface-strong)] px-3 py-2 text-xs text-[var(--soft-ink)]"
         >
-          <option value="due">按截止日期</option>
+          <option value="smart">默认排序（优先级→时间→完成度）</option>
+          <option value="due">按截止时间优先</option>
+          <option value="progress">按完成度优先</option>
           <option value="created">按创建时间</option>
-          <option value="priority">按优先级</option>
         </select>
       </div>
 
@@ -318,16 +328,53 @@ export const TasksView: React.FC = () => {
                     )}
 
                     {!isTrash && (
-                      <div className="flex items-center gap-3 mt-3">
-                        <div className="flex-1 h-1 rounded-full bg-[var(--surface-subtle)] overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-[var(--accent)] transition-all duration-300"
-                            style={{ width: `${prog}%` }}
-                          />
+                      <div className="flex flex-wrap items-center gap-2.5 mt-3">
+                        <div className="flex items-center gap-2 flex-1 min-w-[120px]">
+                          <div className="flex-1 h-1.5 rounded-full bg-[var(--surface-subtle)] overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all duration-300 ${
+                                prog >= 75
+                                  ? 'bg-[var(--accent-secondary)]'
+                                  : prog >= 25
+                                    ? 'bg-[var(--accent)]'
+                                    : 'bg-[var(--line-strong)]'
+                              }`}
+                              style={{ width: `${prog}%` }}
+                            />
+                          </div>
+                          <span className="font-mono-num text-[11px] text-[var(--muted)] w-8 text-right">
+                            {prog}%
+                          </span>
                         </div>
-                        <span className="font-mono-num text-[11px] text-[var(--muted)] w-8 text-right">
-                          {prog}%
-                        </span>
+                        <div
+                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--line)] bg-[var(--surface)] p-0.5"
+                          role="group"
+                          aria-label="完成进度挡位"
+                        >
+                          {PROGRESS_STAGES.map((st) => {
+                            const active = st.step === 100 ? task.done : !task.done && prog === st.step;
+                            const passed = !task.done && st.step < 100 && prog >= st.step;
+                            return (
+                              <button
+                                key={st.step}
+                                type="button"
+                                title={st.label}
+                                onClick={() => setTaskProgress(task.id, st.step)}
+                                className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
+                                  active
+                                    ? st.step === 100
+                                      ? 'bg-[var(--accent-secondary)] text-white'
+                                      : 'bg-[var(--accent)] text-white'
+                                    : passed
+                                      ? 'bg-[var(--accent)]/15 text-[var(--accent-deep)]'
+                                      : 'text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--surface-subtle)]'
+                                }`}
+                              >
+                                {st.short}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                     )}
                   </div>

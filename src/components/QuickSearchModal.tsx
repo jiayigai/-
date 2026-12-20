@@ -5,7 +5,6 @@ import type { NavPageId } from '../types/workbench';
 
 const PAGE_ENTRIES: Array<{ id: NavPageId; title: string; subtitle: string; keywords: string }> = [
   { id: 'home', title: '今日首页 · 每日计划表', subtitle: '日期切换、5段时间块、三件要事、备忘录与打印A4', keywords: 'home daily sheet print 备忘录 时间块 明日计划' },
-  { id: 'memos', title: '全屏备忘录', subtitle: '永久编号备忘、一键加入日程或四象限', keywords: 'memo notes 备忘录 随手记 编号' },
   { id: 'market', title: '看盘监控 · 国家队与20万买点', subtitle: '实时行情、7标的均线偏离、买点登记与国家队ETF扫描', keywords: 'market watch etf 国家队 看盘 买点 标普 恒生科技 沪深300' },
   { id: 'tasks', title: '待办清单', subtitle: '筛选、标签、子任务与回收站', keywords: 'tasks todo list 待办 任务 回收站' },
   { id: 'quadrants', title: '四象限矩阵', subtitle: '重要紧急艾森豪威尔决策看板', keywords: 'quadrants matrix 象限 紧急 重要' },

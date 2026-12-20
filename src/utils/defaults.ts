@@ -156,8 +156,8 @@ export const DEFAULT_SCORE_WEIGHTS: ScoreWeights = {
   instLong: 4, instShort: 1, vocal: 3,
   meditate: 2, meditate10: 2, meditate20: 3,
   emotionCheck: 2, emotion2: 2, emotion3: 3, declutter: 2,
-  clean7: 12, clean30: 50, weeklyDiligence: 10,
-  porn: 6, stayUpLate1: 3, stayUpLate2: 5,
+  cleanDay: 2, cleanComeback: 4, clean7: 20, clean30: 80, weeklyDiligence: 10,
+  porn: 3, stayUpLate1: 3, stayUpLate2: 5,
   shortVideo: 2, shortVideo30: 2, shortVideo60: 4, shortVideo120: 6,
   junkFood: 2, sedentary: 2, impulseBuy: 2,
   oversleep: 2, oversleep15: 1, oversleep30: 2, oversleep60: 4,
@@ -173,7 +173,7 @@ export const DEFAULT_ACHIEVEMENTS: ScoreAchievement[] = [
     metric: 'clean_streak',
     target: 7,
     unit: '天',
-    rewardPoints: 12,
+    rewardPoints: 20,
     icon: '🛡️',
     claimedAt: null,
   },
@@ -184,7 +184,7 @@ export const DEFAULT_ACHIEVEMENTS: ScoreAchievement[] = [
     metric: 'clean_streak',
     target: 30,
     unit: '天',
-    rewardPoints: 50,
+    rewardPoints: 80,
     icon: '🏆',
     claimedAt: null,
   },
@@ -588,6 +588,107 @@ function oversleepTierPenalty(tier: OversleepTier | undefined, w15: number, w30:
   return 0;
 }
 
+export interface SobrietyEval {
+  isCleanChecked: boolean;
+  relapseCount: number;
+  prevCleanStreak: number;
+  todayStreak: number;
+  prevRelapseStreak: number;
+  hadContinuousRelapse: boolean;
+  basePts: number;
+  streakBonus: number;
+  comebackBonus: number;
+  bonusPts: number;
+  penaltyPts: number;
+  hint: string;
+}
+
+export function evalSobrietyScore(
+  dateStr: string,
+  rec: Partial<ScoreRecord> | undefined,
+  allRecords: Record<string, ScoreRecord> = {},
+  weightsOverride?: Partial<ScoreWeights>,
+): SobrietyEval {
+  const w: ScoreWeights = { ...DEFAULT_SCORE_WEIGHTS, ...(weightsOverride || rec?.appliedWeights || {}) };
+  const relapseCount = Number(rec?.penalty?.porn) || 0;
+  const isCleanChecked = relapseCount === 0 && Boolean(rec?.bonus?.cleanDay);
+
+  let prevCleanStreak = 0;
+  let cur = addDays(dateStr, -1);
+  for (let i = 0; i < 120; i++) {
+    const prevRec = allRecords[cur];
+    if (!prevRec) break;
+    if ((prevRec.penalty?.porn || 0) > 0) break;
+    prevCleanStreak++;
+    cur = addDays(cur, -1);
+  }
+
+  let prevRelapseStreak = 0;
+  cur = addDays(dateStr, -1);
+  for (let i = 0; i < 30; i++) {
+    const prevRec = allRecords[cur];
+    if (!prevRec || (prevRec.penalty?.porn || 0) <= 0) break;
+    prevRelapseStreak++;
+    cur = addDays(cur, -1);
+  }
+  const yesterdayRelapses = Number(allRecords[addDays(dateStr, -1)]?.penalty?.porn) || 0;
+  const hadContinuousRelapse = prevRelapseStreak >= 2 || yesterdayRelapses >= 2;
+
+  const baseWeight = Math.max(1, Number(w.cleanDay) || 2);
+  const comebackWeight = Math.max(1, Number(w.cleanComeback) || 4);
+  const pornWeight = Math.max(1, Number(w.porn) || 3);
+
+  const todayStreak = isCleanChecked ? prevCleanStreak + 1 : 0;
+  let basePts = 0;
+  let streakBonus = 0;
+  let comebackBonus = 0;
+
+  if (isCleanChecked) {
+    basePts = baseWeight;
+    if (todayStreak >= 30) streakBonus = 4;
+    else if (todayStreak >= 14) streakBonus = 3;
+    else if (todayStreak >= 7) streakBonus = 2;
+    else if (todayStreak >= 3) streakBonus = 1;
+    if (hadContinuousRelapse) comebackBonus = comebackWeight;
+  }
+
+  const bonusPts = basePts + streakBonus + comebackBonus;
+  const penaltyPts = relapseCount * pornWeight;
+
+  let hint = '';
+  if (relapseCount > 0) {
+    hint = `本次仅扣 ${penaltyPts} 分，别破罐破摔——明天重新坚持即可触发 +${comebackWeight} 分止损重启奖`;
+  } else if (isCleanChecked) {
+    const parts = [`坚持基础 +${basePts}`];
+    if (streakBonus > 0) parts.push(`连胜 ${todayStreak} 天额外 +${streakBonus}`);
+    if (comebackBonus > 0) parts.push(`止损重启额外 +${comebackBonus}`);
+    hint = `${parts.join(' · ')}（共 +${bonusPts} 分）`;
+  } else if (hadContinuousRelapse) {
+    hint = `检测到近期连续破戒，今天稳住打卡可享 基础+${baseWeight} + 止损重启+${comebackWeight} = +${baseWeight + comebackWeight} 分！`;
+  } else {
+    const nextStreak = prevCleanStreak + 1;
+    const nextExtra = nextStreak >= 30 ? 4 : nextStreak >= 14 ? 3 : nextStreak >= 7 ? 2 : nextStreak >= 3 ? 1 : 0;
+    hint = nextExtra > 0
+      ? `今日打卡即可达成连胜第 ${nextStreak} 天，获得 +${baseWeight + nextExtra} 分正反馈`
+      : `今日坚守打卡即得 +${baseWeight} 分，连续 3/7/14/30 天还有阶梯连胜加分`;
+  }
+
+  return {
+    isCleanChecked,
+    relapseCount,
+    prevCleanStreak,
+    todayStreak,
+    prevRelapseStreak,
+    hadContinuousRelapse,
+    basePts,
+    streakBonus,
+    comebackBonus,
+    bonusPts,
+    penaltyPts,
+    hint,
+  };
+}
+
 export function calcDayScore(
   rec: Partial<ScoreRecord> | undefined,
   weightsOverride?: Partial<ScoreWeights>,
@@ -650,27 +751,24 @@ export function calcDayScore(
   m += ((md.declutterItems || 0) + (md.declutterNotes || 0) + (md.declutterFiles || 0)) * w.declutter;
 
   const bn = rec.bonus || ({} as ScoreRecord['bonus']);
-  let b = 0;
+  const sobriety = evalSobrietyScore(dateStr || today(), rec, allRecords || {}, w);
+  let b = sobriety.bonusPts;
   if (bn.clean7) b += w.clean7;
   if (bn.clean30) b += w.clean30;
   if (bn.weeklyDiligence) b += w.weeklyDiligence;
 
   const p = rec.penalty || ({} as ScoreRecord['penalty']);
-  const isDuty = rec.mode === 'duty';
-  const isMonday = rec.mode === 'monday';
-  const isSunday = rec.mode === 'sunday';
+  const isWeekend = rec.mode === 'sunday';
   let rawP = 0;
-  rawP += (p.porn || 0) * w.porn;
-  if (!isDuty && !isMonday) {
-    if (p.stayUp === 'late1') rawP += w.stayUpLate1;
-    else if (p.stayUp === 'late2') rawP += w.stayUpLate2;
-  }
+  rawP += sobriety.penaltyPts;
+  if (p.stayUp === 'late1') rawP += w.stayUpLate1;
+  else if (p.stayUp === 'late2') rawP += w.stayUpLate2;
   rawP += durationTierPenalty(p.shortVideoTier, w.shortVideo30, w.shortVideo60, w.shortVideo120);
   rawP += durationTierPenalty(p.doomScrollTier, w.doomScroll30, w.doomScroll60, w.doomScroll120);
   rawP += (p.junkFood || 0) * w.junkFood;
-  if (!isDuty) rawP += (p.sedentary || 0) * w.sedentary;
+  rawP += (p.sedentary || 0) * w.sedentary;
   rawP += (p.impulseBuy || 0) * w.impulseBuy;
-  if (!isDuty && !isSunday) {
+  if (!isWeekend) {
     rawP += oversleepTierPenalty(p.oversleepTier, w.oversleep15, w.oversleep30, w.oversleep60);
   }
   if (Boolean(p.bingeEat)) rawP += w.bingeEat;
@@ -688,14 +786,14 @@ export function getDailyScoreCommentary(snap: ScoreSnapshot, rec: ScoreRecord): 
   if (snap.net >= 8) return '节奏平稳，保底作息守住了，点滴积累就是复利。';
   if (snap.capped) return '今日扣分已触发防崩盘封顶——别自责，早点休息明天重启就好。';
   if (snap.penalty > 0 && snap.net < 4) return '今天有些波动，试着先做一件 5 分钟小事找回掌控感。';
-  if (rec.mode === 'duty') return '值班日以保底能量为主，熬夜与久坐已自动豁免。';
+  if (rec.mode === 'sunday') return '周末双休安心充电，赖床扣分已自动豁免。';
   return '新的一天从一件小习惯开始，勾完第一项就已经赢过昨天的拖延。';
 }
 
 export function emptyScoreRecord(dateStr: string, rules?: ScoreRules): ScoreRecord {
   const d = dateStr ? new Date(`${dateStr}T00:00:00`) : new Date();
   const wd = isNaN(d.getTime()) ? -1 : d.getDay();
-  const defaultMode = wd === 1 ? 'monday' : wd === 0 ? 'sunday' : 'normal';
+  const defaultMode = wd === 0 || wd === 6 ? 'sunday' : 'normal';
   const weights = { ...DEFAULT_SCORE_WEIGHTS, ...(rules?.weights || {}) };
   return {
     mode: defaultMode,
@@ -711,7 +809,7 @@ export function emptyScoreRecord(dateStr: string, rules?: ScoreRules): ScoreReco
       writeShort: 0, writeLong: 0, gym: 'none', instLong: 0, instShort: 0, vocal: 0, financeReview: false,
     },
     mind: { meditate: 0, emotionCheck: false, declutterItems: 0, declutterNotes: 0, declutterFiles: 0 },
-    bonus: { clean7: false, clean30: false, weeklyDiligence: false },
+    bonus: { cleanDay: false, clean7: false, clean30: false, weeklyDiligence: false },
     penalty: {
       porn: 0,
       stayUp: 'none',
@@ -723,7 +821,7 @@ export function emptyScoreRecord(dateStr: string, rules?: ScoreRules): ScoreReco
       impulseBuy: 0,
       bingeEat: false,
     },
-    ruleVersion: rules?.version || 2,
+    ruleVersion: rules?.version || 3,
     appliedWeights: weights,
     scoreSnapshot: { routine: 0, growth: 0, mind: 0, bonus: 0, rawPenalty: 0, penalty: 0, net: 0, capped: false, freqPenalty: 0 },
   };
@@ -790,13 +888,13 @@ export function normalizeScoreRecord(
   };
 
   const rec: ScoreRecord = {
-    mode: ['normal', 'duty', 'monday', 'sunday'].includes(src.mode) ? src.mode : base.mode,
+    mode: src.mode === 'sunday' ? 'sunday' : src.mode === 'normal' ? 'normal' : base.mode,
     routine: rt,
     growth: { ...base.growth, ...(src.growth || {}) },
     mind,
     bonus: { ...base.bonus, ...(src.bonus || {}) },
     penalty,
-    ruleVersion: Number(src.ruleVersion) || rulesMeta.version || 2,
+    ruleVersion: Number(src.ruleVersion) || rulesMeta.version || 3,
     appliedWeights:
       src.appliedWeights && typeof src.appliedWeights === 'object'
         ? { ...DEFAULT_SCORE_WEIGHTS, ...src.appliedWeights }
@@ -816,12 +914,21 @@ export function normalizeHabitScore(raw: unknown): HabitScoreState {
   const def = defaultHabitScoreState();
   if (!raw || typeof raw !== 'object') return def;
   const src = raw as Record<string, any>;
+  const rawVersion = Number(src.rules?.version) || 2;
+  const mergedWeights: ScoreWeights = { ...DEFAULT_SCORE_WEIGHTS, ...(src.rules?.weights || {}) };
+  if (rawVersion <= 2) {
+    if (mergedWeights.porn === 6) mergedWeights.porn = DEFAULT_SCORE_WEIGHTS.porn;
+    if (mergedWeights.clean7 === 12) mergedWeights.clean7 = DEFAULT_SCORE_WEIGHTS.clean7;
+    if (mergedWeights.clean30 === 50) mergedWeights.clean30 = DEFAULT_SCORE_WEIGHTS.clean30;
+    if (!src.rules?.weights?.cleanDay) mergedWeights.cleanDay = DEFAULT_SCORE_WEIGHTS.cleanDay;
+    if (!src.rules?.weights?.cleanComeback) mergedWeights.cleanComeback = DEFAULT_SCORE_WEIGHTS.cleanComeback;
+  }
   const rules: ScoreRules = {
-    version: Number(src.rules?.version) || 2,
+    version: Math.max(3, rawVersion),
     updatedAt: src.rules?.updatedAt || def.rules.updatedAt,
     routineCap: Number(src.rules?.routineCap) || 15,
     penaltyCap: Number(src.rules?.penaltyCap) || 10,
-    weights: { ...DEFAULT_SCORE_WEIGHTS, ...(src.rules?.weights || {}) },
+    weights: mergedWeights,
   };
   const records: Record<string, ScoreRecord> = {};
   if (src.records && typeof src.records === 'object' && !Array.isArray(src.records)) {
@@ -1013,12 +1120,45 @@ export function calcScoreGlobalStats(hs: HabitScoreState, refDateStr = today()) 
 export const scoreReqPts = (price: number, rate: number) =>
   Math.max(1, Math.round((Number(price) || 0) / Math.max(0.1, Number(rate) || 1)));
 
-export const taskProgress = (task: TaskItem) =>
-  task.subtasks.length
-    ? Math.round((task.subtasks.filter((s) => s.done).length / task.subtasks.length) * 100)
-    : task.done
-      ? 100
-      : 0;
+export const normalizeTaskProgress = (val: unknown): 0 | 25 | 50 | 75 | 100 | undefined => {
+  const n = Number(val);
+  if (n === 0 || n === 25 || n === 50 || n === 75 || n === 100) return n;
+  return undefined;
+};
+
+export const taskProgress = (task: TaskItem): number => {
+  if (task.done) return 100;
+  const step = normalizeTaskProgress(task.progress);
+  if (step !== undefined) return step;
+  if (task.subtasks.length) {
+    return Math.round((task.subtasks.filter((s) => s.done).length / task.subtasks.length) * 100);
+  }
+  return 0;
+};
+
+const PRIORITY_SORT_RANK: Record<PriorityLevel, number> = {
+  high: 0,
+  medium: 1,
+  low: 2,
+};
+
+/**
+ * Default task ordering:
+ * 1. Priority (high -> medium -> low)
+ * 2. Earliest due date & time first
+ * 3. Higher completion progress first (75% -> 50% -> 25% -> 0%)
+ */
+export const compareTasksDefault = (a: TaskItem, b: TaskItem): number => {
+  const pDiff = (PRIORITY_SORT_RANK[a.priority] ?? 1) - (PRIORITY_SORT_RANK[b.priority] ?? 1);
+  if (pDiff !== 0) return pDiff;
+  const dueDiff = (a.due || '9999-99-99').localeCompare(b.due || '9999-99-99');
+  if (dueDiff !== 0) return dueDiff;
+  const timeDiff = (a.time || '99:99').localeCompare(b.time || '99:99');
+  if (timeDiff !== 0) return timeDiff;
+  const progDiff = taskProgress(b) - taskProgress(a);
+  if (progDiff !== 0) return progDiff;
+  return (a.createdAt || '').localeCompare(b.createdAt || '');
+};
 
 export const isOverdue = (task: TaskItem) => {
   if (task.done || !task.due) return false;
@@ -1356,6 +1496,9 @@ export function normalizeState(parsed: Partial<WorkbenchState>): WorkbenchState 
             repeat: ['none', 'daily', 'weekly', 'monthly'].includes(t.repeat) ? t.repeat : 'none',
             quadrant: ['q1', 'q2', 'q3', 'q4'].includes(t.quadrant) ? t.quadrant : 'q2',
             done: Boolean(t.done),
+            ...(normalizeTaskProgress(t.progress) !== undefined
+              ? { progress: normalizeTaskProgress(t.progress) }
+              : {}),
             completedAt: toOptIsoStr(t.completedAt),
             createdAt: toOptIsoStr(t.createdAt) || new Date().toISOString(),
             deleted: Boolean(t.deleted),

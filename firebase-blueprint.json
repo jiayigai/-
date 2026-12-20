@@ -69,6 +69,7 @@
         "repeat": { "type": "string", "enum": ["none", "daily", "weekly", "monthly"] },
         "quadrant": { "type": "string", "enum": ["q1", "q2", "q3", "q4"] },
         "done": { "type": "boolean" },
+        "progress": { "type": "number", "enum": [0, 25, 50, 75, 100] },
         "completedAt": { "type": "string", "maxLength": 40 },
         "deleted": { "type": "boolean" },
         "deletedAt": { "type": "string", "maxLength": 40 },

@@ -13,6 +13,7 @@ import {
   Plus,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   Sliders,
   Sparkles,
   Trash2,
@@ -38,6 +39,7 @@ import {
   downloadFile,
   emptyScoreRecord,
   evalFreqHygiene,
+  evalSobrietyScore,
   formatDate,
   FREQ_HYGIENE_RULES,
   getDailyScoreCommentary,
@@ -54,10 +56,8 @@ type ScoreTab = 'daily' | 'achievements' | 'store' | 'stats' | 'ledger';
 type DailySectionKey = 'routine' | 'growth' | 'mind' | 'penalty' | 'all';
 
 const MODE_OPTIONS: Array<{ key: ScoreMode; label: string; hint: string }> = [
-  { key: 'normal', label: '常规日', hint: '标准作息与全项考核' },
-  { key: 'duty', label: '值班日', hint: '自动豁免：熬夜 / 久坐 / 赖床扣分' },
-  { key: 'monday', label: '周一开会日', hint: '自动豁免：熬夜扣分' },
-  { key: 'sunday', label: '周日半天休', hint: '自动豁免：赖床扣分' },
+  { key: 'normal', label: '工作日', hint: '周一至周五常规作息与全项考核' },
+  { key: 'sunday', label: '周末双休', hint: '周六/周日双休 · 自动豁免赖床扣分' },
 ];
 
 const TIER_NAMES: Record<number, string> = {
@@ -136,7 +136,7 @@ const ROUTINE_CHECKBOXES: Array<{
     items: [
       { field: 'wakeNoPhone', label: '醒来 30 分钟不刷手机', wKey: 'wakeNoPhone' },
       { field: 'amWash', label: '早间洗漱护肤', wKey: 'amWash' },
-      { field: 'dailyPlan', label: '完成晨间日计划', wKey: 'dailyPlan' },
+      { field: 'dailyPlan', label: '制定每日计划', wKey: 'dailyPlan' },
     ],
   },
   {
@@ -328,9 +328,11 @@ export const ScoreView: React.FC = () => {
     [achievementsWithProgress],
   );
 
-  const isDuty = curRec.mode === 'duty';
-  const isMonday = curRec.mode === 'monday';
-  const isSunday = curRec.mode === 'sunday';
+  const isWeekend = curRec.mode === 'sunday';
+  const sobriety = useMemo(
+    () => evalSobrietyScore(dateStr, curRec, hs.records, activeWeights),
+    [dateStr, curRec, hs.records, activeWeights],
+  );
 
   const pagesPerPt = Math.max(
     1,
@@ -786,7 +788,7 @@ export const ScoreView: React.FC = () => {
                 [
                   ['routine', '作息', `+${snap.routine}`],
                   ['growth', '成长', `+${snap.growth}`],
-                  ['mind', '心理', `+${snap.mind}`],
+                  ['mind', '心理', `+${snap.mind + snap.bonus}`],
                   ['penalty', '扣分', `-${snap.penalty}`],
                 ] as Array<[DailySectionKey, string, string]>
               ).map(([key, label, scoreTxt]) => {
@@ -1217,6 +1219,61 @@ export const ScoreView: React.FC = () => {
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {/* Sobriety Positive Reinforcement Card */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    mutateScoreRecord(dateStr, (rec) => {
+                      const nextClean = !Boolean(rec.bonus.cleanDay);
+                      rec.bonus.cleanDay = nextClean;
+                      if (nextClean) rec.penalty.porn = 0;
+                    })
+                  }
+                  className={`md:col-span-2 min-h-[60px] px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-3 text-left transition-colors ${
+                    sobriety.isCleanChecked
+                      ? 'border-[var(--accent-secondary)] bg-[var(--accent-secondary)]/12'
+                      : sobriety.hadContinuousRelapse
+                        ? 'border-[var(--accent)]/60 bg-[var(--accent)]/8 hover:bg-[var(--accent)]/12'
+                        : 'border-[var(--line)] bg-[var(--surface)] hover:bg-[var(--surface-subtle)]'
+                  }`}
+                >
+                  <span className="flex items-start gap-2.5 min-w-0">
+                    <span
+                      className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                        sobriety.isCleanChecked
+                          ? 'bg-[var(--accent-secondary)] border-[var(--accent-secondary)] text-white animate-check-pop'
+                          : 'border-[var(--line-strong)] bg-[var(--surface-strong)]'
+                      }`}
+                    >
+                      {sobriety.isCleanChecked && <Check className="w-2.5 h-2.5" />}
+                    </span>
+                    <span className="min-w-0">
+                      <span className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
+                        <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent-secondary)] shrink-0" />
+                        <span>今日坚守戒色（正反馈打卡）</span>
+                        {sobriety.hadContinuousRelapse && !sobriety.isCleanChecked && (
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--accent)] text-white text-[10px] font-medium">
+                            止损重启 +{activeWeights.cleanComeback}
+                          </span>
+                        )}
+                        {sobriety.comebackBonus > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--accent-secondary)] text-white text-[10px] font-medium">
+                            已获重启奖 +{sobriety.comebackBonus}
+                          </span>
+                        )}
+                      </span>
+                      <span className="block text-[11px] text-[var(--muted)] mt-0.5 leading-snug">
+                        {sobriety.hint}
+                      </span>
+                    </span>
+                  </span>
+                  <span className="font-mono-num text-xs font-semibold text-[var(--accent-secondary)] shrink-0">
+                    {sobriety.isCleanChecked
+                      ? `+${sobriety.bonusPts}`
+                      : `+${(activeWeights.cleanDay || 2) + (sobriety.hadContinuousRelapse ? activeWeights.cleanComeback || 4 : 0)}`}
+                  </span>
+                </button>
+
                 <StepperRow
                   label="冥想练习"
                   sub="不区分时长，完成一次专注呼吸即计 1 次"
@@ -1368,13 +1425,13 @@ export const ScoreView: React.FC = () => {
                 {/* Oversleep Time Tier */}
                 <div
                   className={`rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2.5 space-y-2 ${
-                    isDuty || isSunday ? 'opacity-55' : ''
+                    isWeekend ? 'opacity-55' : ''
                   }`}
                 >
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-medium text-[var(--ink)]">
                       赖床不起（按时长）
-                      {(isDuty || isSunday) && <span className="text-[11px] text-[var(--muted)] ml-1">· 已豁免</span>}
+                      {isWeekend && <span className="text-[11px] text-[var(--muted)] ml-1">· 周末双休已豁免</span>}
                     </span>
                     <span className="font-mono-num text-[11px] text-[var(--danger)]">
                       -{activeWeights.oversleep15} / -{activeWeights.oversleep30} / -{activeWeights.oversleep60}
@@ -1385,7 +1442,7 @@ export const ScoreView: React.FC = () => {
                       <button
                         key={opt.key}
                         type="button"
-                        disabled={isDuty || isSunday}
+                        disabled={isWeekend}
                         onClick={() =>
                           mutateScoreRecord(dateStr, (rec) => {
                             rec.penalty.oversleepTier = opt.key;
@@ -1406,16 +1463,9 @@ export const ScoreView: React.FC = () => {
                 </div>
 
                 {/* Stay up selector */}
-                <div
-                  className={`rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2.5 space-y-2 ${
-                    isDuty || isMonday ? 'opacity-55' : ''
-                  }`}
-                >
+                <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2.5 space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-[var(--ink)]">
-                      熬夜未按时睡
-                      {(isDuty || isMonday) && <span className="text-[11px] text-[var(--muted)] ml-1">· 已豁免</span>}
-                    </span>
+                    <span className="text-xs font-medium text-[var(--ink)]">熬夜未按时睡</span>
                     <span className="font-mono-num text-[11px] text-[var(--danger)]">
                       -{activeWeights.stayUpLate1} / -{activeWeights.stayUpLate2}
                     </span>
@@ -1431,7 +1481,6 @@ export const ScoreView: React.FC = () => {
                       <button
                         key={val}
                         type="button"
-                        disabled={isDuty || isMonday}
                         onClick={() =>
                           mutateScoreRecord(dateStr, (rec) => {
                             rec.penalty.stayUp = val;
@@ -1486,10 +1535,20 @@ export const ScoreView: React.FC = () => {
 
                 <StepperRow
                   label="戒色破戒"
+                  sub={
+                    curRec.penalty.porn > 0
+                      ? `轻扣止损，明天重新坚持可获 +${activeWeights.cleanComeback || 4} 止损重启奖`
+                      : `坚持不破戒可在心理区打卡 +${activeWeights.cleanDay || 2} 起（含连胜加分）`
+                  }
                   danger
                   ptsHint={`-${activeWeights.porn}/次`}
                   value={curRec.penalty.porn}
-                  onChange={(v) => mutateScoreRecord(dateStr, (r) => { r.penalty.porn = v; })}
+                  onChange={(v) =>
+                    mutateScoreRecord(dateStr, (r) => {
+                      r.penalty.porn = v;
+                      if (v > 0) r.bonus.cleanDay = false;
+                    })
+                  }
                 />
                 <StepperRow
                   label="高糖高油垃圾食品"
@@ -1500,8 +1559,6 @@ export const ScoreView: React.FC = () => {
                 />
                 <StepperRow
                   label="久坐不动"
-                  sub={isDuty ? '值班日自动豁免' : undefined}
-                  disabled={isDuty}
                   danger
                   ptsHint={`-${activeWeights.sedentary}/次`}
                   value={curRec.penalty.sedentary}
@@ -1972,6 +2029,8 @@ export const ScoreView: React.FC = () => {
                   ['gymLight', '轻训健身'],
                   ['meditate', '冥想每次'],
                   ['emotionCheck', '情绪觉察拆解'],
+                  ['cleanDay', '戒色每日坚持'],
+                  ['cleanComeback', '连续破戒重启奖'],
                   ['porn', '破戒扣分'],
                   ['stayUpLate1', '轻度熬夜'],
                   ['stayUpLate2', '严重熬夜'],

@@ -17,7 +17,6 @@ import {
   Settings,
   ShoppingBag,
   Sparkles,
-  StickyNote,
   TrendingUp,
   X,
 } from 'lucide-react';
@@ -40,6 +39,7 @@ import { OfflineIndicator, PWAInstallButton } from './components/PWAControls';
 import { ModalShell } from './components/Modals';
 import { DesktopPet } from './components/DesktopPet';
 import { GeminiCommandModal } from './components/GeminiCommandAssistant';
+import { MarketMiniWidget } from './components/MarketMiniWidget';
 
 interface NavItemDef {
   id: NavPageId;
@@ -50,7 +50,6 @@ interface NavItemDef {
 
 const NAV_ITEMS: NavItemDef[] = [
   { id: 'home', label: '今日首页', shortLabel: '首页', icon: Home },
-  { id: 'memos', label: '备忘录', shortLabel: '备忘', icon: StickyNote },
   { id: 'market', label: '看盘监控', shortLabel: '看盘', icon: TrendingUp },
   { id: 'tasks', label: '待办清单', shortLabel: '待办', icon: CheckSquare },
   { id: 'quadrants', label: '四象限', shortLabel: '象限', icon: Grid2x2 },
@@ -100,7 +99,10 @@ const WorkbenchShell: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const activeNav = NAV_ITEMS.find((n) => n.id === page) || NAV_ITEMS[0];
+  const activeNavLabel =
+    page === 'memos'
+      ? '全屏备忘录'
+      : NAV_ITEMS.find((n) => n.id === page)?.label || NAV_ITEMS[0].label;
   const mobilePrimary = NAV_ITEMS.filter((n) => MOBILE_PRIMARY_IDS.includes(n.id));
   const mobileSecondary = NAV_ITEMS.filter((n) => !MOBILE_PRIMARY_IDS.includes(n.id));
 
@@ -290,7 +292,7 @@ const WorkbenchShell: React.FC = () => {
         <div className="flex items-center gap-2 min-w-0">
           <img src="/icon.svg" alt="拾光工作台" className="w-6 h-6 rounded-md shrink-0" />
           <span className="font-serif-display text-sm font-bold text-[var(--ink)] truncate">
-            {activeNav.label}
+            {activeNavLabel}
           </span>
         </div>
         <div className="flex items-center gap-1 shrink-0">
@@ -513,9 +515,10 @@ const WorkbenchShell: React.FC = () => {
         </ModalShell>
       )}
 
-      {/* Quick Search, AI Assistant, Desktop Pet & Offline Indicator */}
+      {/* Quick Search, AI Assistant, Desktop Pet, Market Mini Window & Offline Indicator */}
       <QuickSearchModal />
       <GeminiCommandModal open={aiAssistantOpen} onClose={() => setAiAssistantOpen(false)} />
+      <MarketMiniWidget />
       <DesktopPet />
       <OfflineIndicator />
 

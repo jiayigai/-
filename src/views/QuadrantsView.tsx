@@ -2,8 +2,8 @@ import React, { useState } from 'react';
 import { Check, Plus } from 'lucide-react';
 import { useWorkbench } from '../context/WorkbenchContext';
 import { TaskModal } from '../components/Modals';
-import type { QuadrantKey, TaskItem } from '../types/workbench';
-import { dueLabel, isOverdue, PRIORITY_NAMES, QUADRANT_INFO, taskProgress } from '../utils/defaults';
+import type { QuadrantKey, TaskItem, TaskProgressStep } from '../types/workbench';
+import { compareTasksDefault, dueLabel, isOverdue, PRIORITY_NAMES, QUADRANT_INFO, taskProgress } from '../utils/defaults';
 
 const QUAD_TOP_COLORS: Record<QuadrantKey, string> = {
   q1: 'border-t-[var(--accent)]',
@@ -12,8 +12,15 @@ const QUAD_TOP_COLORS: Record<QuadrantKey, string> = {
   q4: 'border-t-[var(--accent-lavender)]',
 };
 
+const QUAD_PROGRESS_STEPS: Array<[TaskProgressStep, string]> = [
+  [25, '¼'],
+  [50, '½'],
+  [75, '¾'],
+  [100, '全'],
+];
+
 export const QuadrantsView: React.FC = () => {
-  const { state, saveTask, toggleTask, moveTaskQuadrant, toast } = useWorkbench();
+  const { state, saveTask, toggleTask, setTaskProgress, moveTaskQuadrant, toast } = useWorkbench();
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [overQuad, setOverQuad] = useState<QuadrantKey | null>(null);
   const [editingTask, setEditingTask] = useState<Partial<TaskItem> | null>(null);
@@ -41,7 +48,7 @@ export const QuadrantsView: React.FC = () => {
           ([key, info]) => {
             const list = openTasks
               .filter((t) => t.quadrant === key)
-              .sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));
+              .sort(compareTasksDefault);
 
             return (
               <section
@@ -134,11 +141,35 @@ export const QuadrantsView: React.FC = () => {
                               {dueLabel(task)}
                               {!task.done && task.rolledOverFrom ? ' · 顺延' : ''}
                             </span>
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <div className="inline-flex items-center gap-0.5 rounded border border-[var(--line)] bg-[var(--surface-strong)] p-0.5">
+                                {QUAD_PROGRESS_STEPS.map(([step, label]) => {
+                                  const prog = taskProgress(task);
+                                  const active = step === 100 ? task.done : !task.done && prog === step;
+                                  const passed = !task.done && step < 100 && prog >= step;
+                                  return (
+                                    <button
+                                      key={step}
+                                      type="button"
+                                      title={`设为 ${step}%`}
+                                      onClick={() => setTaskProgress(task.id, step)}
+                                      className={`px-1.5 py-0.2 rounded text-[10px] font-medium transition-colors ${
+                                        active
+                                          ? step === 100
+                                            ? 'bg-[var(--accent-secondary)] text-white'
+                                            : 'bg-[var(--accent)] text-white'
+                                          : passed
+                                            ? 'bg-[var(--accent)]/15 text-[var(--accent-deep)]'
+                                            : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                                      }`}
+                                    >
+                                      {label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
                               <span className="tabular-nums">
-                                {task.subtasks.length > 0
-                                  ? `${taskProgress(task)}%`
-                                  : PRIORITY_NAMES[task.priority]}
+                                {PRIORITY_NAMES[task.priority]}
                               </span>
                               <select
                                 aria-label="切换象限"

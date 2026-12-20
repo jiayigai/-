@@ -16,12 +16,13 @@ import {
 import { useWorkbench } from '../context/WorkbenchContext';
 import { EventModal, TaskModal } from '../components/Modals';
 import { GeminiCommandBar } from '../components/GeminiCommandAssistant';
-import type { CalendarEvent, ScoreRoutine, TaskItem } from '../types/workbench';
+import type { CalendarEvent, ScoreRoutine, TaskItem, TaskProgressStep } from '../types/workbench';
 import {
   addDays,
   blankDailySheet,
   calcDayScore,
   calcScoreGlobalStats,
+  compareTasksDefault,
   emptyScoreRecord,
   evalFreqHygiene,
   formatDate,
@@ -29,6 +30,7 @@ import {
   minutesOf,
   normalizeDailySheet,
   pad,
+  taskProgress,
   TIME_BLOCKS,
   today,
   uid,
@@ -99,6 +101,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenAiAssistant }) => {
     deleteMemo,
     saveTask,
     toggleTask,
+    setTaskProgress,
     saveEvent,
     mutateScoreRecord,
     toast,
@@ -148,14 +151,9 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenAiAssistant }) => {
     [state.tasks, t],
   );
   const openTasks = useMemo(() => {
-    const rank = { high: 0, medium: 1, low: 2 };
     return todayTasks
       .filter((task) => !task.done)
-      .sort(
-        (a, b) =>
-          (rank[a.priority] ?? 1) - (rank[b.priority] ?? 1) ||
-          (a.time || '99:99').localeCompare(b.time || '99:99'),
-      );
+      .sort(compareTasksDefault);
   }, [todayTasks]);
 
   const todayEvents = useMemo(
@@ -570,7 +568,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenAiAssistant }) => {
                 task ? (
                   <div
                     key={`${t}-${task.id}`}
-                    className="group grid grid-cols-[18px_1fr_22px] gap-2 items-center py-1.5 border-b border-dashed border-[var(--paper-line)]"
+                    className="group grid grid-cols-[18px_1fr_auto_20px] gap-1.5 items-center py-1.5 border-b border-dashed border-[var(--paper-line)]"
                   >
                     <button
                       type="button"
@@ -603,6 +601,39 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenAiAssistant }) => {
                         className="w-full min-w-0 bg-transparent text-xs focus:outline-none"
                       />
                     </div>
+                    {(() => {
+                      const prog = taskProgress(task);
+                      const steps: Array<[TaskProgressStep, string]> = [
+                        [25, '¼'],
+                        [50, '½'],
+                        [75, '¾'],
+                      ];
+                      return (
+                        <div
+                          className={`no-print inline-flex items-center gap-0.5 transition-opacity ${
+                            prog > 0 ? 'opacity-100' : 'opacity-45 group-hover:opacity-100'
+                          }`}
+                        >
+                          {steps.map(([step, label]) => (
+                            <button
+                              key={step}
+                              type="button"
+                              title={`推进至 ${step}%`}
+                              onClick={() => setTaskProgress(task.id, step)}
+                              className={`px-1 py-0.2 rounded text-[10px] font-mono-num leading-tight transition-colors ${
+                                prog === step
+                                  ? 'bg-[var(--paper-accent)] text-white font-semibold'
+                                  : prog > step
+                                    ? 'bg-[var(--paper-accent)]/20 text-[var(--paper-accent)]'
+                                    : 'text-[var(--paper-muted)] hover:bg-[var(--paper-accent-soft)] hover:text-[var(--paper-ink)]'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      );
+                    })()}
                     <button
                       type="button"
                       title="编辑日期与优先级"

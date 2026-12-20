@@ -96,7 +96,7 @@ service cloud.firestore {
 
     function isValidTaskItem(data) {
       return data.keys().hasAll(['ownerId', 'id', 'title', 'note', 'due', 'time', 'priority', 'tags', 'repeat', 'quadrant', 'done', 'deleted', 'subtasks', 'focusMinutes', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['ownerId', 'id', 'title', 'note', 'due', 'time', 'priority', 'tags', 'repeat', 'quadrant', 'done', 'completedAt', 'deleted', 'deletedAt', 'subtasks', 'focusMinutes', 'recurrenceSourceId', 'recurrenceDate', 'rolledOverFrom', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'id', 'title', 'note', 'due', 'time', 'priority', 'tags', 'repeat', 'quadrant', 'done', 'progress', 'completedAt', 'deleted', 'deletedAt', 'subtasks', 'focusMinutes', 'recurrenceSourceId', 'recurrenceDate', 'rolledOverFrom', 'createdAt', 'updatedAt']) &&
         data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid &&
         isValidId(data.id) &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
@@ -108,6 +108,7 @@ service cloud.firestore {
         data.repeat is string && data.repeat in ['none', 'daily', 'weekly', 'monthly'] &&
         data.quadrant is string && data.quadrant in ['q1', 'q2', 'q3', 'q4'] &&
         data.done is bool &&
+        (!('progress' in data) || (data.progress is number && data.progress in [0, 25, 50, 75, 100])) &&
         isOptionalString(data, 'completedAt', 40) &&
         data.deleted is bool &&
         isOptionalString(data, 'deletedAt', 40) &&
@@ -279,7 +280,7 @@ service cloud.firestore {
           incoming().id == existing().id &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'note', 'due', 'time', 'priority', 'tags', 'repeat', 'quadrant', 'done', 'completedAt', 'deleted', 'deletedAt', 'subtasks', 'focusMinutes', 'recurrenceSourceId', 'recurrenceDate', 'rolledOverFrom', 'updatedAt']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'note', 'due', 'time', 'priority', 'tags', 'repeat', 'quadrant', 'done', 'progress', 'completedAt', 'deleted', 'deletedAt', 'subtasks', 'focusMinutes', 'recurrenceSourceId', 'recurrenceDate', 'rolledOverFrom', 'updatedAt']) &&
           parentUserExists(userId);
         allow delete: if isOwner(userId) && isValidId(taskId) && parentUserExists(userId);
       }

@@ -2,10 +2,12 @@ import type {
   AccentKey,
   CalendarEvent,
   LongPlan,
+  LongPlanRoutine,
   MemoItem,
   Milestone,
   PriorityLevel,
   QuadrantKey,
+  RoutineCadence,
   ShoppingItem,
   TaskItem,
   WorkbenchState,
@@ -29,6 +31,17 @@ const addDays = (value: string, amount: number) => {
   const dt = new Date(y, (m || 1) - 1, d || 1);
   dt.setDate(dt.getDate() + amount);
   return iso(dt);
+};
+const diffDaysIso = (laterIso: string, earlierIso: string) => {
+  const [y1, m1, d1] = laterIso.split('-').map(Number);
+  const [y2, m2, d2] = earlierIso.split('-').map(Number);
+  const a = new Date(y1, (m1 || 1) - 1, d1 || 1).getTime();
+  const b = new Date(y2, (m2 || 1) - 1, d2 || 1).getTime();
+  return Math.round((a - b) / 86400000);
+};
+const weekdayIso = (value: string) => {
+  const [y, m, d] = value.split('-').map(Number);
+  return new Date(y, (m || 1) - 1, d || 1).getDay(); // 0=Sun..6=Sat
 };
 
 export interface ObsidianVirtualFile {
@@ -75,6 +88,14 @@ export interface ParsedObsidianEvent {
   sourceFile: string;
 }
 
+export interface ParsedObsidianRoutine {
+  title: string;
+  cadence: RoutineCadence;
+  targetCount?: number;
+  intervalDays?: number;
+  syncToTodo?: boolean;
+}
+
 export interface ParsedObsidianLongPlan {
   id?: string;
   title: string;
@@ -83,6 +104,7 @@ export interface ParsedObsidianLongPlan {
   note: string;
   color: AccentKey;
   milestones: Array<{ title: string; done: boolean }>;
+  routines: ParsedObsidianRoutine[];
   sourceFile: string;
 }
 
@@ -168,7 +190,245 @@ function addOneHour(hhmm: string): string {
   return `${String(h).padStart(2, '0')}:${m[2]}`;
 }
 
-export function parseLongPlanMarkdown(file: ObsidianVirtualFile): ParsedObsidianLongPlan | null {
+function extractInlineDate(line: string, fallbackYear: number): string | null {
+  const isoMatch = /(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(line);
+  if (isoMatch) {
+    const m = Number(isoMatch[2]);
+    const d = Number(isoMatch[3]);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${isoMatch[1]}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
+  const zhFullMatch = /(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?/.exec(line);
+  if (zhFullMatch) {
+    return `${zhFullMatch[1]}-${zhFullMatch[2].padStart(2, '0')}-${zhFullMatch[3].padStart(2, '0')}`;
+  }
+  const zhShortMatch = /(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]/.exec(line);
+  if (zhShortMatch) {
+    return `${fallbackYear}-${zhShortMatch[1].padStart(2, '0')}-${zhShortMatch[2].padStart(2, '0')}`;
+  }
+  return null;
+}
+
+function parseCnNumber(raw: string): number {
+  const map: Record<string, number> = {
+    一: 1,
+    二: 2,
+    两: 2,
+    俩: 2,
+    三: 3,
+    四: 4,
+    五: 5,
+    六: 6,
+    七: 7,
+    八: 8,
+    九: 9,
+    十: 10,
+    半: 0.5,
+  };
+  const trimmed = raw.trim();
+  const num = Number(trimmed);
+  if (Number.isFinite(num) && num > 0) return num;
+  if (trimmed in map) return map[trimmed];
+  if (trimmed.startsWith('十') && trimmed.length === 2 && trimmed[1] in map) {
+    return 10 + map[trimmed[1]];
+  }
+  return NaN;
+}
+
+function extractDurationDays(line: string): number | null {
+  // Match "1-2个月" / "2个月" / "3 个月" / "半年" / "1年" / "8周" / "60天"
+  if (/半年/.test(line)) return 180;
+  const yearMatch = /(?:周期|为期|持续|坚持|计划)?[：:\s]*(\d+|[一二两三])\s*年/.exec(line);
+  if (yearMatch) {
+    const n = parseCnNumber(yearMatch[1]);
+    if (Number.isFinite(n) && n >= 1 && n <= 5) return Math.round(n * 365);
+  }
+  const monthRange = /(\d+|[一二两三四五六七八九十]+)\s*[-–~至到]\s*(\d+|[一二两三四五六七八九十]+)\s*个?月/.exec(line);
+  if (monthRange) {
+    const hi = parseCnNumber(monthRange[2]);
+    if (Number.isFinite(hi) && hi > 0 && hi <= 24) return Math.round(hi * 30);
+  }
+  const monthMatch = /(?:周期|为期|持续|坚持|目标|时长|共计?)?[：:\s]*(\d+|[一二两三四五六七八九十]+)\s*个月/.exec(line);
+  if (monthMatch) {
+    const n = parseCnNumber(monthMatch[1]);
+    if (Number.isFinite(n) && n > 0 && n <= 24) return Math.round(n * 30);
+  }
+  const weekRange = /(\d+|[一二两三四五六七八九十]+)\s*[-–~至到]\s*(\d+|[一二两三四五六七八九十]+)\s*周/.exec(line);
+  if (weekRange) {
+    const hi = parseCnNumber(weekRange[2]);
+    if (Number.isFinite(hi) && hi > 0 && hi <= 52) return Math.round(hi * 7);
+  }
+  const weekMatch = /(?:周期|为期|持续|坚持|共|时长)[：:\s]*(\d+|[一二两三四五六七八九十]+)\s*周/.exec(line);
+  if (weekMatch) {
+    const n = parseCnNumber(weekMatch[1]);
+    if (Number.isFinite(n) && n > 0 && n <= 52) return Math.round(n * 7);
+  }
+  const dayMatch = /(?:周期|为期|持续|坚持|共|时长|打卡)?[：:\s]*(\d{1,3})\s*天(?:计划|周期|打卡)?/.exec(line);
+  if (dayMatch && !/每\s*\d+\s*天/.test(line)) {
+    const n = Number(dayMatch[1]);
+    if (Number.isFinite(n) && n >= 3 && n <= 365) return n;
+  }
+  return null;
+}
+
+function detectRoutineCadence(text: string): {
+  cadence: RoutineCadence;
+  targetCount?: number;
+  intervalDays?: number;
+} | null {
+  // Specific interval: 每 N 天 / 每隔 N 天 / N 天一次 / 隔天 / 每两周 / 每月一次
+  if (/隔天|每隔一天|每[2二两]天|[2二两]天一次/.test(text)) {
+    return { cadence: 'every_n_days', intervalDays: 2 };
+  }
+  if (/每[2二两]周|双周/.test(text)) {
+    return { cadence: 'every_n_days', intervalDays: 14 };
+  }
+  if (/每月[1一]?次|每[3三]0天/.test(text)) {
+    return { cadence: 'every_n_days', intervalDays: 30 };
+  }
+  const everyN = /每隔?\s*(\d+|[二两三四五六七八九十])\s*天|(\d+|[二两三四五六七八九十])\s*天\s*[1一]次/.exec(text);
+  if (everyN) {
+    const n = parseCnNumber(everyN[1] || everyN[2] || '');
+    if (Number.isFinite(n) && n >= 2 && n <= 30) {
+      return { cadence: 'every_n_days', intervalDays: Math.round(n) };
+    }
+  }
+
+  // Weekly N times or explicit weekdays
+  const weeklyRange = /(?:每|一)周\s*(\d+|[一二两三四五六七])\s*[-–~至到]\s*(\d+|[一二两三四五六七])\s*次/.exec(text);
+  if (weeklyRange) {
+    const hi = parseCnNumber(weeklyRange[2]);
+    if (Number.isFinite(hi) && hi >= 1 && hi <= 7) {
+      return { cadence: 'weekly_n', targetCount: Math.round(hi) };
+    }
+  }
+  const weeklyN = /(?:每|一)周\s*(\d+|[一二两三四五六七])\s*次/.exec(text);
+  if (weeklyN) {
+    const n = parseCnNumber(weeklyN[1]);
+    if (Number.isFinite(n) && n >= 1 && n <= 7) {
+      return { cadence: 'weekly_n', targetCount: Math.round(n) };
+    }
+  }
+  const explicitWeekdays = extractExplicitWeekdays(text);
+  if (explicitWeekdays.length > 0) {
+    return { cadence: 'weekly_n', targetCount: Math.min(7, explicitWeekdays.length) };
+  }
+  if (/每周|一周一次|每星期/.test(text)) {
+    return { cadence: 'weekly_n', targetCount: 1 };
+  }
+
+  // Daily
+  if (/每日|每天|天天|早晚各|每天早晚|日常必做/.test(text)) {
+    return { cadence: 'daily' };
+  }
+
+  return null;
+}
+
+export function extractExplicitWeekdays(text: string): number[] {
+  const days = new Set<number>();
+  if (/每?周末/.test(text)) {
+    days.add(6);
+    days.add(0);
+  }
+  if (/工作日/.test(text)) {
+    [1, 2, 3, 4, 5].forEach((d) => days.add(d));
+  }
+  // Match patterns like "周一、三、五" or "周二四六" or "星期一 星期三"
+  const groupRegex = /(?:每周|每星期|周|星期)([一二三四五六日天、,，\s和与]+)/g;
+  const charMap: Record<string, number> = {
+    一: 1,
+    二: 2,
+    三: 3,
+    四: 4,
+    五: 5,
+    六: 6,
+    日: 0,
+    天: 0,
+  };
+  for (const m of text.matchAll(groupRegex)) {
+    const seq = m[1] || '';
+    for (const ch of seq) {
+      if (ch in charMap) days.add(charMap[ch]);
+    }
+  }
+  return Array.from(days).sort((a, b) => a - b);
+}
+
+const DEFAULT_WEEKLY_PATTERNS: Record<number, number[]> = {
+  1: [1], // Mon
+  2: [2, 5], // Tue, Fri
+  3: [1, 3, 5], // Mon, Wed, Fri
+  4: [1, 2, 4, 6], // Mon, Tue, Thu, Sat
+  5: [1, 2, 3, 4, 5], // Mon-Fri
+  6: [1, 2, 3, 4, 5, 6], // Mon-Sat
+  7: [0, 1, 2, 3, 4, 5, 6],
+};
+
+export function isRoutineScheduledOnDate(
+  plan: Pick<LongPlan, 'start' | 'end'>,
+  routine: Pick<LongPlanRoutine, 'title' | 'cadence' | 'targetCount' | 'intervalDays'>,
+  dateStr: string,
+): boolean {
+  if (dateStr < plan.start || dateStr > plan.end) return false;
+  if (routine.cadence === 'daily') return true;
+  if (routine.cadence === 'every_n_days') {
+    const interval = Math.max(2, Number(routine.intervalDays) || 3);
+    const diff = diffDaysIso(dateStr, plan.start);
+    return diff >= 0 && diff % interval === 0;
+  }
+  // weekly_n
+  const wd = weekdayIso(dateStr);
+  const explicit = extractExplicitWeekdays(routine.title);
+  if (explicit.length > 0) {
+    return explicit.includes(wd);
+  }
+  const target = Math.min(7, Math.max(1, Number(routine.targetCount) || 3));
+  const pattern = DEFAULT_WEEKLY_PATTERNS[target] || DEFAULT_WEEKLY_PATTERNS[3];
+  return pattern.includes(wd);
+}
+
+export function formatRoutineCadenceLabel(
+  r: Pick<LongPlanRoutine, 'cadence' | 'targetCount' | 'intervalDays'>,
+): string {
+  if (r.cadence === 'daily') return '每日';
+  if (r.cadence === 'weekly_n') return `每周 ${r.targetCount || 3} 次`;
+  return `每 ${r.intervalDays || 3} 天一次`;
+}
+
+export function inferRoutinesFromExistingPlan(plan: LongPlan): LongPlanRoutine[] {
+  const candidates: string[] = [
+    ...(plan.milestones || []).map((m) => m.title),
+    ...(plan.note || '').split(/[\n；;]+/),
+  ];
+  const seen = new Set<string>();
+  const out: LongPlanRoutine[] = [];
+  for (const raw of candidates) {
+    const clean = raw.trim();
+    if (!clean || clean.length < 2) continue;
+    const cadence = detectRoutineCadence(clean);
+    if (!cadence) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: `rt_${uid()}`,
+      title: clean.slice(0, 60),
+      cadence: cadence.cadence,
+      ...(cadence.cadence === 'weekly_n' ? { targetCount: cadence.targetCount || 3 } : {}),
+      ...(cadence.cadence === 'every_n_days' ? { intervalDays: cadence.intervalDays || 3 } : {}),
+      logs: [],
+      syncToTodo: true,
+    });
+  }
+  return out;
+}
+
+export function parseLongPlanMarkdownWithEvents(file: ObsidianVirtualFile): {
+  plan: ParsedObsidianLongPlan | null;
+  events: ParsedObsidianEvent[];
+} {
   const { meta, body } = parseFrontmatter(file.content);
   const lines = body.split('\n');
 
@@ -182,48 +442,233 @@ export function parseLongPlanMarkdown(file: ObsidianVirtualFile): ParsedObsidian
   if (!title) {
     title = stripBaseName(file.fileName);
   }
-  if (!title) return null;
+  if (!title) return { plan: null, events: [] };
 
   const todayStr = today();
+  const fallbackYear = Number(todayStr.slice(0, 4)) || new Date().getFullYear();
   let start = /^\d{4}-\d{2}-\d{2}$/.test(meta.start || '') ? meta.start : '';
   let end = /^\d{4}-\d{2}-\d{2}$/.test(meta.end || '') ? meta.end : '';
+  let hasExplicitEnd = Boolean(end);
+  let inferredDurationDays: number | null = null;
 
+  const color: AccentKey = VALID_COLORS.has(meta.color as AccentKey) ? (meta.color as AccentKey) : 'sage';
   const milestones: Array<{ title: string; done: boolean }> = [];
+  const routines: ParsedObsidianRoutine[] = [];
+  const routineKeySet = new Set<string>();
+  const events: ParsedObsidianEvent[] = [];
+  const pendingRelativeMilestones: Array<{ title: string; offsetDays: number }> = [];
   const noteLines: string[] = [];
+
+  let sectionCadence: { cadence: RoutineCadence; targetCount?: number; intervalDays?: number } | null = null;
+  let inRoutineSection = false;
+  let inMilestoneSection = false;
+
+  const pushRoutine = (
+    rawTitle: string,
+    cad: { cadence: RoutineCadence; targetCount?: number; intervalDays?: number },
+  ) => {
+    const cleanTitle = rawTitle
+      .replace(/[·|｜]\s*(?:每日|每天|每周\s*\d+\s*次|每\s*\d+\s*天一次)\s*$/, '')
+      .replace(/^[-*•\d.]+\s*/, '')
+      .trim();
+    if (!cleanTitle) return;
+    const key = cleanTitle.toLowerCase();
+    if (routineKeySet.has(key)) return;
+    routineKeySet.add(key);
+    routines.push({
+      title: cleanTitle,
+      cadence: cad.cadence,
+      ...(cad.cadence === 'weekly_n' ? { targetCount: cad.targetCount || 3 } : {}),
+      ...(cad.cadence === 'every_n_days' ? { intervalDays: cad.intervalDays || 3 } : {}),
+      syncToTodo: true,
+    });
+  };
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line || line === AUTO_SYNC_START || line === AUTO_SYNC_END) continue;
-    if (/^#\s+/.test(line)) continue;
-
-    // Extract inline date ranges e.g. 2026-12-01 ~ 2027-03-01 or 开始：2026-12-01
-    const rangeMatch = /(\d{4}-\d{2}-\d{2})\s*(?:~|至|到|-|—)\s*(\d{4}-\d{2}-\d{2})/.exec(line);
-    if (rangeMatch) {
-      if (!start) start = rangeMatch[1];
-      if (!end) end = rangeMatch[2];
+    if (/^#\s+/.test(line)) {
+      const d = extractDurationDays(line);
+      if (d && !inferredDurationDays) inferredDurationDays = d;
       continue;
     }
-    const startMatch = /(?:开始|起始|start)[：:]\s*(\d{4}-\d{2}-\d{2})/i.exec(line);
+
+    // Track section headings (e.g. ## 周期执行项, ## 每日执行, ## 每周 3 次, ## 里程碑)
+    const headingMatch = /^#{2,6}\s+(.+)$/.exec(line);
+    if (headingMatch) {
+      const h = headingMatch[1].trim();
+      const headingCadence = detectRoutineCadence(h);
+      if (/周期执行|周期习惯|循环任务|频率|执行计划|打卡/.test(h) || headingCadence) {
+        inRoutineSection = true;
+        inMilestoneSection = false;
+        sectionCadence = headingCadence;
+      } else if (/里程碑|阶段目标|阶段评估|验收|节点/.test(h)) {
+        inMilestoneSection = true;
+        inRoutineSection = false;
+        sectionCadence = null;
+      } else {
+        inRoutineSection = false;
+        inMilestoneSection = false;
+        sectionCadence = null;
+      }
+      continue;
+    }
+
+    // Extract date ranges: 2026-12-01 ~ 2027-03-01 / 2026.12.01-2027.03.01 / 12月18日-1月18日
+    const isoRangeMatch =
+      /(\d{4}[-/.]\d{1,2}[-/.]\d{1,2})\s*(?:~|至|到|-|—|–)\s*(\d{4}[-/.]\d{1,2}[-/.]\d{1,2})/.exec(line);
+    if (isoRangeMatch) {
+      const s = extractInlineDate(isoRangeMatch[1], fallbackYear);
+      const e = extractInlineDate(isoRangeMatch[2], fallbackYear);
+      if (s && !start) start = s;
+      if (e && !end) {
+        end = e;
+        hasExplicitEnd = true;
+      }
+      continue;
+    }
+    const zhRangeMatch =
+      /(\d{1,2}\s*月\s*\d{1,2}\s*[日号]?)\s*(?:~|至|到|-|—|–)\s*(\d{1,2}\s*月\s*\d{1,2}\s*[日号]?)/.exec(line);
+    if (zhRangeMatch) {
+      const s = extractInlineDate(zhRangeMatch[1], fallbackYear);
+      let e = extractInlineDate(zhRangeMatch[2], fallbackYear);
+      if (s && e && e < s) {
+        // Cross-year range e.g. 12月18日 ~ 2月18日 -> next year
+        e = extractInlineDate(zhRangeMatch[2], fallbackYear + 1);
+      }
+      if (s && !start) start = s;
+      if (e && !end) {
+        end = e;
+        hasExplicitEnd = true;
+      }
+      continue;
+    }
+    const startMatch = /(?:开始|起始|启动|start)[：:]\s*([^\s｜|]+)/i.exec(line);
     if (startMatch && !start) {
-      start = startMatch[1];
-      continue;
+      const s = extractInlineDate(startMatch[1], fallbackYear);
+      if (s) {
+        start = s;
+        continue;
+      }
     }
-    const endMatch = /(?:结束|截止|目标日期|end)[：:]\s*(\d{4}-\d{2}-\d{2})/i.exec(line);
+    const endMatch = /(?:结束|截止|目标日期|end)[：:]\s*([^\s｜|]+)/i.exec(line);
     if (endMatch && !end) {
-      end = endMatch[1];
-      continue;
+      const e = extractInlineDate(endMatch[1], fallbackYear);
+      if (e) {
+        end = e;
+        hasExplicitEnd = true;
+        continue;
+      }
     }
 
+    // Detect duration phrases like "周期：60天" / "坚持 1–2 个月" / "为期 8 周"
+    if (!hasExplicitEnd && !inferredDurationDays) {
+      const d = extractDurationDays(line);
+      if (d) inferredDurationDays = d;
+    }
+
+    // Checkbox items (- [ ] / - [x])
     const cbMatch = /^[-*]\s+\[([ xX])\]\s+(.+)$/.exec(line);
     if (cbMatch) {
       const done = cbMatch[1].toLowerCase() === 'x';
-      const msTitle = cbMatch[2].trim();
-      if (msTitle) milestones.push({ title: msTitle, done });
+      const itemText = cbMatch[2].trim();
+      if (!itemText) continue;
+
+      const inlineCadence = detectRoutineCadence(itemText);
+      if ((inRoutineSection || inlineCadence) && !inMilestoneSection) {
+        pushRoutine(itemText, inlineCadence || sectionCadence || { cadence: 'daily' });
+        continue;
+      }
+
+      milestones.push({ title: itemText, done });
+
+      // Dated milestone -> Calendar event
+      const evDate = extractInlineDate(itemText, fallbackYear);
+      if (evDate) {
+        const timeRange = /(\d{1,2}:\d{2})(?:\s*[-~至]\s*(\d{1,2}:\d{2}))?/.exec(itemText);
+        const evStart = timeRange ? timeRange[1].padStart(5, '0') : '09:00';
+        const evEnd = timeRange?.[2] ? timeRange[2].padStart(5, '0') : addOneHour(evStart);
+        const cleanLabel = itemText
+          .replace(/📅\s*\d{4}[-/.]\d{1,2}[-/.]\d{1,2}/g, '')
+          .replace(/\d{4}[-/.]\d{1,2}[-/.]\d{1,2}/g, '')
+          .replace(/\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*[日号]?/g, '')
+          .replace(/\d{1,2}\s*月\s*\d{1,2}\s*[日号]/g, '')
+          .replace(/\d{1,2}:\d{2}(?:\s*[-~至]\s*\d{1,2}:\d{2})?/g, '')
+          .trim();
+        events.push({
+          title: `[${title}] ${cleanLabel || itemText}`,
+          date: evDate,
+          start: evStart,
+          end: evEnd,
+          note: `来自 Obsidian 长期计划：${file.relativePath}`,
+          color,
+          sourceFile: file.relativePath,
+        });
+      } else {
+        // Stage milestone e.g. "第 2 周评估" / "第 1 个月复盘"
+        const wkMatch = /第\s*(\d+|[一二两三四五六七八九十]+)\s*周/.exec(itemText);
+        const moMatch = /第\s*(\d+|[一二两三四五六七八九十]+)\s*个月/.exec(itemText);
+        if (wkMatch) {
+          const w = parseCnNumber(wkMatch[1]);
+          if (Number.isFinite(w) && w >= 1 && w <= 52) {
+            pendingRelativeMilestones.push({ title: itemText, offsetDays: Math.round(w * 7 - 1) });
+          }
+        } else if (moMatch) {
+          const m = parseCnNumber(moMatch[1]);
+          if (Number.isFinite(m) && m >= 1 && m <= 24) {
+            pendingRelativeMilestones.push({ title: itemText, offsetDays: Math.round(m * 30 - 1) });
+          }
+        }
+      }
       continue;
     }
 
-    // Collect concise plain description lines (skip headings & metadata callouts)
-    if (!/^#{2,6}\s+/.test(line) && !/^>\s*(?:更新|同步|由拾光)/.test(line)) {
+    // Bullet / numbered list items (- xxx / 1. xxx)
+    if (/^[-*•]\s+|^\d+\.\s+/.test(line)) {
+      const itemText = line.replace(/^[-*•]\s+|^\d+\.\s+/, '').trim();
+      if (!itemText) continue;
+
+      const inlineCadence = detectRoutineCadence(itemText);
+      if (inRoutineSection || inlineCadence) {
+        pushRoutine(itemText, inlineCadence || sectionCadence || { cadence: 'daily' });
+        continue;
+      }
+
+      const evDate = extractInlineDate(itemText, fallbackYear);
+      if (evDate) {
+        const timeRange = /(\d{1,2}:\d{2})(?:\s*[-~至]\s*(\d{1,2}:\d{2}))?/.exec(itemText);
+        const evStart = timeRange ? timeRange[1].padStart(5, '0') : '09:00';
+        const evEnd = timeRange?.[2] ? timeRange[2].padStart(5, '0') : addOneHour(evStart);
+        const cleanLabel = itemText
+          .replace(/📅\s*\d{4}[-/.]\d{1,2}[-/.]\d{1,2}/g, '')
+          .replace(/\d{4}[-/.]\d{1,2}[-/.]\d{1,2}/g, '')
+          .replace(/\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*[日号]?/g, '')
+          .replace(/\d{1,2}\s*月\s*\d{1,2}\s*[日号]/g, '')
+          .replace(/\d{1,2}:\d{2}(?:\s*[-~至]\s*\d{1,2}:\d{2})?/g, '')
+          .replace(/^[：:、\s-]+/, '')
+          .trim();
+        if (cleanLabel) {
+          events.push({
+            title: `[${title}] ${cleanLabel}`,
+            date: evDate,
+            start: evStart,
+            end: evEnd,
+            note: `来自 Obsidian 长期计划：${file.relativePath}`,
+            color,
+            sourceFile: file.relativePath,
+          });
+        }
+        continue;
+      }
+
+      if (inMilestoneSection) {
+        milestones.push({ title: itemText, done: false });
+        continue;
+      }
+    }
+
+    // Collect concise plain description lines (skip metadata callouts)
+    if (!/^>\s*(?:更新|同步|由拾光|周期)/.test(line)) {
       const cleaned = line.replace(/^>\s*/, '').trim();
       if (cleaned && noteLines.length < 6) {
         noteLines.push(cleaned);
@@ -232,21 +677,60 @@ export function parseLongPlanMarkdown(file: ObsidianVirtualFile): ParsedObsidian
   }
 
   if (!start) start = todayStr;
-  if (!end || end < start) end = addDays(start, 90);
+  if (!end || end < start) {
+    const days = inferredDurationDays || 90;
+    end = addDays(start, Math.max(1, days - 1));
+    if (inferredDurationDays) hasExplicitEnd = true;
+  }
 
-  const color: AccentKey = VALID_COLORS.has(meta.color as AccentKey) ? (meta.color as AccentKey) : 'sage';
+  // Convert week/month relative milestones into dated calendar events
+  for (const rel of pendingRelativeMilestones) {
+    const targetDate = addDays(start, rel.offsetDays);
+    if (targetDate <= addDays(end, 7)) {
+      events.push({
+        title: `[${title}] ${rel.title}`,
+        date: targetDate,
+        start: '10:00',
+        end: '11:00',
+        note: `来自 Obsidian 长期计划阶段节点：${file.relativePath}`,
+        color,
+        sourceFile: file.relativePath,
+      });
+    }
+  }
+
+  if (hasExplicitEnd && !events.some((e) => e.date === end && e.title.includes(title))) {
+    events.push({
+      title: `[长期计划节点] ${title} 截止`,
+      date: end,
+      start: '18:00',
+      end: '19:00',
+      note: `来自 Obsidian 长期计划：${file.relativePath}`,
+      color,
+      sourceFile: file.relativePath,
+    });
+  }
+
   const note = (meta.note || noteLines.join(' ')).trim().slice(0, 400);
 
   return {
-    id: meta.id || undefined,
-    title,
-    start,
-    end,
-    note,
-    color,
-    milestones,
-    sourceFile: file.relativePath,
+    plan: {
+      id: meta.id || undefined,
+      title,
+      start,
+      end,
+      note,
+      color,
+      milestones,
+      routines,
+      sourceFile: file.relativePath,
+    },
+    events,
   };
+}
+
+export function parseLongPlanMarkdown(file: ObsidianVirtualFile): ParsedObsidianLongPlan | null {
+  return parseLongPlanMarkdownWithEvents(file).plan;
 }
 
 type WorkbenchSectionKind = 'tasks' | 'shopping' | 'memos' | 'events';
@@ -427,8 +911,9 @@ export function parseObsidianFiles(files: ObsidianVirtualFile[]): ObsidianPullPa
   for (const file of files) {
     if (file.folder === 'longPlans') {
       scannedLongPlanFiles.push(file.relativePath);
-      const plan = parseLongPlanMarkdown(file);
+      const { plan, events: planEvents } = parseLongPlanMarkdownWithEvents(file);
       if (plan) longPlans.push(plan);
+      if (planEvents.length > 0) events.push(...planEvents);
     } else {
       scannedWorkbenchFiles.push(file.relativePath);
       const parsed = parseWorkbenchMarkdown(file);
@@ -466,16 +951,18 @@ export function mergeObsidianPullIntoState(
     eventsAdded: 0,
   };
 
-  // 1. Merge Long Plans
+  // 1. Merge Long Plans (including milestones & periodic routines)
   const nextLongPlans: LongPlan[] = prev.longPlans.map((lp) => ({
     ...lp,
     milestones: lp.milestones.map((m) => ({ ...m })),
+    routines: (lp.routines || []).map((r) => ({ ...r, logs: [...(r.logs || [])] })),
   }));
   for (const incoming of payload.longPlans) {
     const keyTitle = incoming.title.trim().toLowerCase();
     const existingIdx = nextLongPlans.findIndex(
       (lp) => (incoming.id && lp.id === incoming.id) || lp.title.trim().toLowerCase() === keyTitle,
     );
+    const incomingRoutines = Array.isArray(incoming.routines) ? incoming.routines : [];
     if (existingIdx >= 0) {
       const target = nextLongPlans[existingIdx];
       const mergedMilestones: Milestone[] = target.milestones.map((m) => ({ ...m }));
@@ -488,6 +975,29 @@ export function mergeObsidianPullIntoState(
           mergedMilestones.push({ id: uid(), title: ms.title, done: ms.done });
         }
       }
+      const mergedRoutines: LongPlanRoutine[] = (target.routines || []).map((r) => ({
+        ...r,
+        logs: [...(r.logs || [])],
+      }));
+      for (const rt of incomingRoutines) {
+        const rtKey = rt.title.trim().toLowerCase();
+        const found = mergedRoutines.find((r) => r.title.trim().toLowerCase() === rtKey);
+        if (found) {
+          found.cadence = rt.cadence;
+          if (rt.cadence === 'weekly_n') found.targetCount = rt.targetCount || 3;
+          if (rt.cadence === 'every_n_days') found.intervalDays = rt.intervalDays || 3;
+        } else {
+          mergedRoutines.push({
+            id: `rt_${uid()}`,
+            title: rt.title,
+            cadence: rt.cadence,
+            ...(rt.cadence === 'weekly_n' ? { targetCount: rt.targetCount || 3 } : {}),
+            ...(rt.cadence === 'every_n_days' ? { intervalDays: rt.intervalDays || 3 } : {}),
+            logs: [],
+            syncToTodo: rt.syncToTodo !== false,
+          });
+        }
+      }
       nextLongPlans[existingIdx] = {
         ...target,
         start: incoming.start || target.start,
@@ -495,6 +1005,7 @@ export function mergeObsidianPullIntoState(
         note: incoming.note || target.note,
         color: incoming.color || target.color,
         milestones: mergedMilestones,
+        routines: mergedRoutines,
       };
       stats.longPlansUpdated += 1;
     } else {
@@ -510,7 +1021,15 @@ export function mergeObsidianPullIntoState(
           title: m.title,
           done: m.done,
         })),
-        routines: [],
+        routines: incomingRoutines.map((rt) => ({
+          id: `rt_${uid()}`,
+          title: rt.title,
+          cadence: rt.cadence,
+          ...(rt.cadence === 'weekly_n' ? { targetCount: rt.targetCount || 3 } : {}),
+          ...(rt.cadence === 'every_n_days' ? { intervalDays: rt.intervalDays || 3 } : {}),
+          logs: [],
+          syncToTodo: rt.syncToTodo !== false,
+        })),
       });
       stats.longPlansAdded += 1;
     }
@@ -847,9 +1366,17 @@ export function generateLongPlanMarkdown(plan: LongPlan): {
   const totalCount = plan.milestones.length;
   const pct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
 
+  const routinesList = Array.isArray(plan.routines) ? plan.routines : [];
   const syncBlock = [
     AUTO_SYNC_START,
     `> 周期：${plan.start} ~ ${plan.end} ｜ 进度：${doneCount}/${totalCount}（${pct}%）`,
+    ...(routinesList.length > 0
+      ? [
+          '',
+          '## 周期执行项',
+          ...routinesList.map((r) => `- ${r.title} · ${formatRoutineCadenceLabel(r)}`),
+        ]
+      : []),
     '',
     '## 里程碑清单',
     ...(plan.milestones.length > 0
