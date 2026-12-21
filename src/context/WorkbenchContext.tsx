@@ -59,6 +59,7 @@ import {
   blankDailySheet,
   blankState,
   calcDayScore,
+  calcTodoBonusFromRecord,
   DEFAULT_SCORE_REWARDS,
   DEFAULT_SCORE_WEIGHTS,
   defaultShoppingList,
@@ -66,9 +67,12 @@ import {
   emptyScoreRecord,
   evalFreqHygiene,
   evalLongPlanRoutine,
+  evalTodoBonusForDate,
   extractWorkbenchBackup,
   FREQ_HYGIENE_RULES,
   fromISO,
+  getTaskCompletedDate,
+  getTaskDragDays,
   iso,
   loadAutoBackups,
   loadLocalState,
@@ -128,9 +132,11 @@ export interface CloudMergePrompt {
   cloudTaskCount: number;
   cloudShoppingCount: number;
   cloudScoreDays: number;
+  cloudMemoCount: number;
   localTaskCount: number;
   localShoppingCount: number;
   localScoreDays: number;
+  localMemoCount: number;
 }
 
 interface WorkbenchContextValue {
@@ -152,7 +158,9 @@ interface WorkbenchContextValue {
   setQuickSearchOpen: (open: boolean) => void;
   cloudMergePrompt: CloudMergePrompt | null;
   resolvingMerge: boolean;
+  mergeProgress: string | null;
   resolveCloudMerge: (choice: 'cloud' | 'merge') => Promise<void>;
+  cancelCloudMerge: () => void;
   dismissCloudMergePrompt: () => void;
   signInGoogle: () => Promise<void>;
   signOutGoogle: () => Promise<void>;
@@ -217,6 +225,7 @@ interface WorkbenchContextValue {
 
   // Habit Score v2.1 & Achievements
   mutateScoreRecord: (dateStr: string, mutator: (rec: ScoreRecord) => void) => void;
+  syncTodoBonusForDate: (dateStr: string) => { changed: boolean; prevTotal: number; nextTotal: number };
   updateScoreConfig: (updater: (hs: HabitScoreState) => HabitScoreState) => void;
   importHabitScoreJson: (raw: unknown) => void;
   claimAchievement: (id: string) => void;
@@ -248,9 +257,36 @@ interface WorkbenchContextValue {
 }
 
 const SYNCED_UID_KEY = 'morandi-synced-uid-v2';
+const DIRTY_DOCS_KEY = 'shiguang-dirty-docs-v1';
 const SERVER_DIRTY_KEY = 'shiguang-server-dirty-v1';
 const SHOPPING_SEED_20261212_KEY = 'shiguang-shopping-seed-20261212';
 const SHOPPING_SEED_20261217_KEY = 'shiguang-shopping-seed-20261217';
+
+function loadPersistedDirtyDocs(): Set<string> {
+  try {
+    const raw = localStorage.getItem(DIRTY_DOCS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((k): k is string => typeof k === 'string' && k.length > 0));
+  } catch {
+    return new Set();
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage = '云端响应超时'): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(timeoutMessage) as Error & { code?: string };
+      err.code = 'deadline-exceeded';
+      reject(err);
+    }, ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
 
 const REQUESTED_SHOPPING_ADDITIONS: Array<{ name: string; category: string; note: string; starred: boolean }> = [
   { name: '哑铃', category: '其他', note: '力量健身器材', starred: true },
@@ -302,6 +338,9 @@ function stripUndefined<T>(val: T): T {
 function formatSyncError(err: unknown): string {
   const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
   const msg = err instanceof Error ? err.message : String(err || '');
+  if (code.includes('deadline-exceeded') || msg.includes('超时')) {
+    return '连接 Google 云端超时（可能受当前网络环境影响），本机数据已安全保存，建议使用「自有服务器实时同步」或稍后重试';
+  }
   if (code.includes('permission-denied') || msg.includes('permission-denied')) {
     return '云端权限或数据格式校验未通过，请点击「上传本机全部数据」自动修复重试';
   }
@@ -338,6 +377,8 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [cloudMergePrompt, setCloudMergePrompt] = useState<CloudMergePrompt | null>(null);
   const [resolvingMerge, setResolvingMerge] = useState(false);
+  const [mergeProgress, setMergeProgress] = useState<string | null>(null);
+  const mergeCancelRef = useRef<{ cancelled: boolean } | null>(null);
   const [cloudReady, setCloudReady] = useState(false);
   const [currentDay, setCurrentDay] = useState<string>(() => today());
   const [localBackups, setLocalBackups] = useState<LocalBackupSnapshot[]>(() => loadAutoBackups());
@@ -449,12 +490,21 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const docWriteChainRef = useRef<Map<string, Promise<void>>>(new Map());
   const pendingTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const pendingExecRef = useRef<Map<string, () => Promise<void>>>(new Map());
-  const dirtyDocsRef = useRef<Set<string>>(new Set());
+  const dirtyDocsRef = useRef<Set<string>>(loadPersistedDirtyDocs());
   const hygieneSyncedDayRef = useRef<string>('');
   const routineSyncedKeyRef = useRef<string>('');
 
   const updatePendingBadge = useCallback(() => {
     setPendingSyncCount(dirtyDocsRef.current.size);
+    try {
+      if (dirtyDocsRef.current.size > 0) {
+        localStorage.setItem(DIRTY_DOCS_KEY, JSON.stringify(Array.from(dirtyDocsRef.current).slice(0, 300)));
+      } else {
+        localStorage.removeItem(DIRTY_DOCS_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
   }, []);
 
   const toast = useCallback((message: string) => {
@@ -925,31 +975,58 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       done: Boolean(item.done),
     });
 
-  // Bulk upload full state to Firestore (safe merge with existing doc prefetch + per-doc fallback)
+  // Bulk upload full state to Firestore (bounded timeouts + chunked batches + parallel fallback + cancelable)
   const uploadFullStateToCloud = useCallback(
     async (
       targetState: WorkbenchState,
       uidStr: string,
       replaceExistingCollections = false,
-    ): Promise<{ total: number; failed: number }> => {
+      options?: {
+        cancelToken?: { cancelled: boolean };
+        onProgress?: (msg: string) => void;
+      },
+    ): Promise<{ total: number; failed: number; cancelled?: boolean }> => {
+      const isCancelled = () => Boolean(options?.cancelToken?.cancelled);
+      const report = (msg: string) => {
+        if (!isCancelled()) options?.onProgress?.(msg);
+      };
+
+      if (!navigator.onLine) {
+        const err = new Error('当前处于离线状态，无法连接云端') as Error & { code?: string };
+        err.code = 'unavailable';
+        throw err;
+      }
+
       setSyncStatus('syncing');
       setSyncError(null);
+      report('正在连接云端并校验账号资料…');
 
       const userRefDoc = doc(db, 'users', uidStr);
       const profileData = buildUserProfilePayload(targetState, uidStr);
 
-      const rootSnap = await getDoc(userRefDoc);
+      const rootSnap = await withTimeout(getDoc(userRefDoc), 12_000, '读取云端账号资料超时');
+      if (isCancelled()) return { total: 0, failed: 0, cancelled: true };
+
       if (rootSnap.exists()) {
         const { ownerId: _o, ...updateFields } = profileData;
-        await updateDoc(userRefDoc, { ...updateFields, updatedAt: serverTimestamp() });
+        await withTimeout(
+          updateDoc(userRefDoc, { ...updateFields, updatedAt: serverTimestamp() }),
+          12_000,
+          '更新云端账号资料超时',
+        );
       } else {
-        await setDoc(userRefDoc, {
-          ...profileData,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        await withTimeout(
+          setDoc(userRefDoc, {
+            ...profileData,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+          12_000,
+          '初始化云端账号资料超时',
+        );
       }
       existingDocsRef.current.add('profile');
+      if (isCancelled()) return { total: 0, failed: 0, cancelled: true };
 
       type BulkOp =
         | { kind: 'delete'; key: string; ref: ReturnType<typeof doc> }
@@ -974,14 +1051,25 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         'memos',
       ];
 
-      // Inspect all existing cloud docs first so we ALWAYS update existing docs (preserving immutable createdAt)
-      // and ONLY delete truly obsolete docs when replaceExistingCollections=true (zero same-doc delete+set collisions!)
+      report('正在比对云端已有记录…');
+      // Inspect existing cloud docs (prefer fresh server state with bounded timeout so batch create/update matches server truth)
       const existingCloudRefs = new Map<string, ReturnType<typeof doc>>();
-      const colSnaps = await Promise.all(
-        colNames.map((colName) =>
-          getDocs(query(collection(db, 'users', uidStr, colName), where('ownerId', '==', uidStr))),
+      const colSnaps = await withTimeout(
+        Promise.all(
+          colNames.map(async (colName) => {
+            const q = query(collection(db, 'users', uidStr, colName), where('ownerId', '==', uidStr));
+            try {
+              return await withTimeout(getDocsFromServer(q), 8_000, `读取云端 ${colName} 超时`);
+            } catch {
+              return getDocs(q);
+            }
+          }),
         ),
+        14_000,
+        '读取云端数据清单超时',
       );
+      if (isCancelled()) return { total: 0, failed: 0, cancelled: true };
+
       colSnaps.forEach((snap, idx) => {
         const colName = colNames[idx];
         snap.forEach((d) => {
@@ -991,10 +1079,15 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
       });
 
-      const [scSnap, mbSnap] = await Promise.all([
-        getDoc(doc(db, 'users', uidStr, 'scoreConfig', 'main')),
-        getDoc(doc(db, 'users', uidStr, 'microBreak', 'main')),
-      ]);
+      const [scSnap, mbSnap] = await withTimeout(
+        Promise.all([
+          getDoc(doc(db, 'users', uidStr, 'scoreConfig', 'main')),
+          getDoc(doc(db, 'users', uidStr, 'microBreak', 'main')),
+        ]),
+        12_000,
+        '读取云端配置超时',
+      );
+      if (isCancelled()) return { total: 0, failed: 0, cancelled: true };
 
       const scRef = doc(db, 'users', uidStr, 'scoreConfig', 'main');
       const scPayload = buildScoreConfigPayload(targetState.habitScore, uidStr);
@@ -1098,10 +1191,61 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       let failed = 0;
+      let processed = 0;
       let lastErr: unknown = null;
+      const CHUNK_SIZE = 60;
 
-      for (let i = 0; i < ops.length; i += 400) {
-        const chunk = ops.slice(i, i + 400);
+      const commitSingleOp = async (op: BulkOp) => {
+        if (op.kind === 'delete') {
+          await withTimeout(deleteDoc(op.ref), 10_000, `删除 ${op.key} 超时`);
+          existingDocsRef.current.delete(op.key);
+          return;
+        }
+        if (op.isExisting) {
+          try {
+            await withTimeout(
+              updateDoc(op.ref, { ...op.updateData, updatedAt: serverTimestamp() }),
+              10_000,
+              `更新 ${op.key} 超时`,
+            );
+          } catch (err: any) {
+            if (err?.code === 'not-found') {
+              await withTimeout(
+                setDoc(op.ref, { ...op.createData, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }),
+                10_000,
+                `写入 ${op.key} 超时`,
+              );
+            } else {
+              throw err;
+            }
+          }
+          existingDocsRef.current.add(op.key);
+        } else {
+          try {
+            await withTimeout(
+              setDoc(op.ref, { ...op.createData, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }),
+              10_000,
+              `写入 ${op.key} 超时`,
+            );
+          } catch (err: any) {
+            if (err?.code === 'permission-denied' || err?.code === 'already-exists') {
+              await withTimeout(
+                updateDoc(op.ref, { ...op.updateData, updatedAt: serverTimestamp() }),
+                10_000,
+                `更新 ${op.key} 超时`,
+              );
+            } else {
+              throw err;
+            }
+          }
+          existingDocsRef.current.add(op.key);
+        }
+      };
+
+      for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+        if (isCancelled()) return { total: ops.length, failed, cancelled: true };
+        const chunk = ops.slice(i, i + CHUNK_SIZE);
+        report(`正在同步数据（${processed} / ${ops.length}）…`);
         try {
           const batch = writeBatch(db);
           chunk.forEach((op) => {
@@ -1113,45 +1257,45 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               batch.set(op.ref, { ...op.createData, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
             }
           });
-          await batch.commit();
+          await withTimeout(batch.commit(), 15_000, '批量写入云端超时');
           chunk.forEach((op) => {
             if (op.kind === 'upsert') existingDocsRef.current.add(op.key);
             else existingDocsRef.current.delete(op.key);
           });
-        } catch (batchErr) {
-          console.warn('Batch commit failed, falling back to per-doc resilient upload:', batchErr);
-          for (const op of chunk) {
-            try {
-              if (op.kind === 'delete') {
-                await deleteDoc(op.ref);
-                existingDocsRef.current.delete(op.key);
-              } else if (op.isExisting) {
+          processed += chunk.length;
+        } catch (batchErr: any) {
+          // If the entire batch timed out due to network drop, abort immediately instead of retrying 60 docs one by one
+          if (batchErr?.code === 'deadline-exceeded' || String(batchErr?.message || '').includes('超时')) {
+            setSyncStatus('error');
+            setSyncError(formatSyncError(batchErr));
+            throw batchErr;
+          }
+          console.warn('Batch commit failed, falling back to bounded parallel upload:', batchErr);
+          const PARALLEL = 6;
+          let consecutiveTimeouts = 0;
+          for (let j = 0; j < chunk.length; j += PARALLEL) {
+            if (isCancelled()) return { total: ops.length, failed, cancelled: true };
+            const wave = chunk.slice(j, j + PARALLEL);
+            await Promise.all(
+              wave.map(async (op) => {
                 try {
-                  await updateDoc(op.ref, { ...op.updateData, updatedAt: serverTimestamp() });
-                } catch (err: any) {
-                  if (err?.code === 'not-found') {
-                    await setDoc(op.ref, { ...op.createData, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
-                  } else {
-                    throw err;
-                  }
+                  await commitSingleOp(op);
+                  consecutiveTimeouts = 0;
+                } catch (docErr: any) {
+                  failed += 1;
+                  lastErr = docErr;
+                  if (docErr?.code === 'deadline-exceeded') consecutiveTimeouts += 1;
+                  console.error(`Per-doc upload failed for ${op.key}:`, docErr);
+                } finally {
+                  processed += 1;
                 }
-                existingDocsRef.current.add(op.key);
-              } else {
-                try {
-                  await setDoc(op.ref, { ...op.createData, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
-                } catch (err: any) {
-                  if (err?.code === 'permission-denied' || err?.code === 'already-exists') {
-                    await updateDoc(op.ref, { ...op.updateData, updatedAt: serverTimestamp() });
-                  } else {
-                    throw err;
-                  }
-                }
-                existingDocsRef.current.add(op.key);
-              }
-            } catch (docErr) {
-              failed += 1;
-              lastErr = docErr;
-              console.error(`Per-doc upload failed for ${op.key}:`, docErr);
+              }),
+            );
+            report(`正在逐项兼容写入（${processed} / ${ops.length}）…`);
+            if (consecutiveTimeouts >= PARALLEL) {
+              setSyncStatus('error');
+              setSyncError(formatSyncError(lastErr));
+              throw lastErr || new Error('连续写入云端超时');
             }
           }
         }
@@ -1611,6 +1755,9 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               }
             });
             nextMemos.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+            if ((prev.memos || []).length > 0 && nextMemos.length < (prev.memos || []).length) {
+              recordAutoBackup(prev, '云端备忘录变动前自动备份');
+            }
             return { ...prev, memos: nextMemos };
           });
           markSynced();
@@ -2374,6 +2521,23 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const { ownerId: _o, ...upd } = payload;
         return { createData: payload, updateData: upd };
       });
+      // Ensure all local memos are persisted to cloud as well
+      await Promise.all(
+        (cur.memos || []).map((memo) => {
+          if (!memo.content?.trim()) return Promise.resolve();
+          const safeId = sanitizeDocId(memo.id, 120);
+          return executeUpsertNow(`memos/${safeId}`, ['users', u.uid, 'memos', safeId], (uidStr) => {
+            const latest = (stateRef.current.memos || []).find((m) => m.id === memo.id);
+            if (!latest || !latest.content.trim()) return null;
+            const payload = buildMemoPayload(
+              safeId === latest.id ? latest : { ...latest, id: safeId },
+              uidStr,
+            );
+            const { ownerId: _o, id: _i, ...upd } = payload;
+            return { createData: payload, updateData: upd };
+          });
+        }),
+      );
       const nowTime = new Date().toLocaleTimeString('zh-CN', { hour12: false });
       toast(`已同步至云端（${nowTime}）`);
     } catch (err) {
@@ -2408,8 +2572,11 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       unsubsRef.current.forEach((u) => u());
       unsubsRef.current = [];
       existingDocsRef.current.clear();
-      dirtyDocsRef.current.clear();
-      updatePendingBadge();
+      const prevSyncedUid = localStorage.getItem(SYNCED_UID_KEY);
+      if (!nextUser || (prevSyncedUid && prevSyncedUid !== nextUser.uid)) {
+        dirtyDocsRef.current.clear();
+        updatePendingBadge();
+      }
       setCloudReadySafe(false);
       setSyncError(null);
 
@@ -2424,8 +2591,11 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       setSyncStatus('syncing');
       try {
-        const rootSnap = await getDoc(doc(db, 'users', nextUser.uid));
-        const prevSyncedUid = localStorage.getItem(SYNCED_UID_KEY);
+        const rootSnap = await withTimeout(
+          getDoc(doc(db, 'users', nextUser.uid)),
+          10_000,
+          '连接云端账号超时',
+        );
 
         if (!rootSnap.exists()) {
           await uploadFullStateToCloud(stateRef.current, nextUser.uid, false);
@@ -2436,35 +2606,39 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             const q = query(collection(db, 'users', nextUser.uid, colName), where('ownerId', '==', nextUser.uid));
             if (navigator.onLine) {
               try {
-                return await getDocsFromServer(q);
+                return await withTimeout(getDocsFromServer(q), 8_000, `读取云端 ${colName} 超时`);
               } catch {
                 // Fallback to default cache/server read when server check is transiently unreachable
               }
             }
-            return getDocs(q);
+            return withTimeout(getDocs(q), 8_000, `读取 ${colName} 超时`);
           };
 
-          const [tasksSnap, shoppingSnap, scoresSnap] = await Promise.all([
+          const [tasksSnap, shoppingSnap, scoresSnap, memosSnap] = await Promise.all([
             fetchSnap('tasks'),
             fetchSnap('shoppingItems'),
             fetchSnap('scoreRecords'),
+            fetchSnap('memos'),
           ]);
 
           const cloudActiveTasks = tasksSnap.docs.filter((d) => !d.data().deleted).length;
           const cloudShopping = shoppingSnap.size;
           const cloudScores = scoresSnap.size;
+          const cloudMemos = memosSnap.size;
 
           const localActiveTasks = stateRef.current.tasks.filter((t) => !t.deleted).length;
           const localShopping = stateRef.current.shoppingList.length;
           const localScores = Object.keys(stateRef.current.habitScore.records).length;
+          const localMemos = (stateRef.current.memos || []).length;
 
           const cloudSignificantlySmaller =
             (localActiveTasks > 0 && (cloudActiveTasks === 0 || localActiveTasks - cloudActiveTasks >= 2)) ||
             (localShopping > 0 && localShopping - cloudShopping >= 3) ||
-            (localScores > 0 && cloudScores < localScores);
+            (localScores > 0 && cloudScores < localScores) ||
+            (localMemos > 0 && cloudMemos < localMemos);
 
           if (prevSyncedUid !== nextUser.uid) {
-            if (localScores > 0 || localActiveTasks > 0 || localShopping > 0) {
+            if (localScores > 0 || localActiveTasks > 0 || localShopping > 0 || localMemos > 0) {
               recordAutoBackup(stateRef.current, '首次同步云端前自动备份');
               setCloudMergePrompt({
                 uid: nextUser.uid,
@@ -2472,16 +2646,18 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 cloudTaskCount: cloudActiveTasks,
                 cloudShoppingCount: cloudShopping,
                 cloudScoreDays: cloudScores,
+                cloudMemoCount: cloudMemos,
                 localTaskCount: localActiveTasks,
                 localShoppingCount: localShopping,
                 localScoreDays: localScores,
+                localMemoCount: localMemos,
               });
             } else {
               ensureRealtimeAttached(nextUser.uid);
               toast('已从云端恢复实时同步');
             }
           } else if (cloudSignificantlySmaller) {
-            // Protect local data from being silently wiped when cloud has fewer items (e.g. after refresh/update)
+            // Protect local data (including memos) from being silently wiped when cloud has fewer items
             recordAutoBackup(stateRef.current, '检测到云端数据少于本机前自动备份');
             setCloudMergePrompt({
               uid: nextUser.uid,
@@ -2489,9 +2665,11 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               cloudTaskCount: cloudActiveTasks,
               cloudShoppingCount: cloudShopping,
               cloudScoreDays: cloudScores,
+              cloudMemoCount: cloudMemos,
               localTaskCount: localActiveTasks,
               localShoppingCount: localShopping,
               localScoreDays: localScores,
+              localMemoCount: localMemos,
             });
           } else {
             ensureRealtimeAttached(nextUser.uid);
@@ -2502,7 +2680,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const msg = formatSyncError(err);
         setSyncError(msg);
         console.error('Cloud handshake error:', err);
-        toast('连接云端失败，可在「设置」点击「上传本机全部数据」重试');
+        toast('连接云端超时或受阻，已保留本机数据；可在「设置」重试');
       }
     });
 
@@ -2513,15 +2691,34 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   }, [ensureRealtimeAttached, recordAutoBackup, setCloudReadySafe, toast, updatePendingBadge, uploadFullStateToCloud]);
 
+  const cancelCloudMerge = useCallback(() => {
+    if (mergeCancelRef.current) {
+      mergeCancelRef.current.cancelled = true;
+      mergeCancelRef.current = null;
+    }
+    setResolvingMerge(false);
+    setMergeProgress(null);
+    setCloudMergePrompt(null);
+    setSyncStatus('local');
+    toast('已取消云端合并并保留本机全部数据，稍后可在「设置」中重试');
+  }, [toast]);
+
   const resolveCloudMerge = useCallback(
     async (choice: 'cloud' | 'merge') => {
       if (!cloudMergePrompt || resolvingMerge) return;
       const uidStr = cloudMergePrompt.uid;
+      const cancelToken = { cancelled: false };
+      mergeCancelRef.current = cancelToken;
       setResolvingMerge(true);
+      setMergeProgress(choice === 'merge' ? '正在准备合并本机与云端数据…' : '正在切换为云端数据…');
       setSyncError(null);
       try {
         if (choice === 'merge') {
-          const { total, failed } = await uploadFullStateToCloud(stateRef.current, uidStr, false);
+          const { total, failed, cancelled } = await uploadFullStateToCloud(stateRef.current, uidStr, false, {
+            cancelToken,
+            onProgress: setMergeProgress,
+          });
+          if (cancelled || cancelToken.cancelled) return;
           if (failed > 0) {
             toast(`已合并 ${total - failed}/${total} 项至云端，其余可在设置页重试`);
           } else {
@@ -2529,29 +2726,40 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }
         } else {
           recordAutoBackup(stateRef.current, '切换为云端数据前自动备份');
+          dirtyDocsRef.current.clear();
+          updatePendingBadge();
           toast('已切换为云端实时数据（本机旧数据已存入安全快照）');
         }
+        if (cancelToken.cancelled) return;
         setCloudMergePrompt(null);
         ensureRealtimeAttached(uidStr);
       } catch (err) {
+        if (cancelToken.cancelled) return;
         setSyncStatus('error');
         const msg = formatSyncError(err);
         setSyncError(msg);
         console.error('resolveCloudMerge failed:', err);
         toast(msg);
       } finally {
+        if (mergeCancelRef.current === cancelToken) {
+          mergeCancelRef.current = null;
+        }
         setResolvingMerge(false);
+        setMergeProgress(null);
       }
     },
-    [cloudMergePrompt, ensureRealtimeAttached, recordAutoBackup, resolvingMerge, toast, uploadFullStateToCloud],
+    [cloudMergePrompt, ensureRealtimeAttached, recordAutoBackup, resolvingMerge, toast, updatePendingBadge, uploadFullStateToCloud],
   );
 
   const dismissCloudMergePrompt = useCallback(() => {
-    if (resolvingMerge) return;
+    if (resolvingMerge) {
+      cancelCloudMerge();
+      return;
+    }
     setCloudMergePrompt(null);
     setSyncStatus('local');
     toast('已暂留本机数据，未覆盖；需要同步时请在设置页点击「上传本机全部数据」');
-  }, [resolvingMerge, toast]);
+  }, [cancelCloudMerge, resolvingMerge, toast]);
 
   const signInGoogle = useCallback(async () => {
     try {
@@ -2752,7 +2960,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         memos: [...(prev.memos || []), created],
         meta: { updatedAt: nowIso },
       }));
-      persistMemo(created.id, 120);
+      persistMemo(created.id, 0);
       return created;
     },
     [commitLocalState, persistMemo],
@@ -2787,12 +2995,100 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [commitLocalState, deleteDocSafe, toast],
   );
 
+  const syncTodoBonusForDate = useCallback(
+    (dateStr: string): { changed: boolean; prevTotal: number; nextTotal: number } => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+        return { changed: false, prevTotal: 0, nextTotal: 0 };
+      }
+      const curState = stateRef.current;
+      const hs = curState.habitScore;
+      const existing = hs.records[dateStr];
+      const activeWeights = { ...DEFAULT_SCORE_WEIGHTS, ...(existing?.appliedWeights || hs.rules.weights) };
+      const ev = evalTodoBonusForDate(dateStr, curState.tasks, activeWeights);
+      const prevBonus = existing?.bonus;
+      const prevTodo = calcTodoBonusFromRecord(prevBonus, activeWeights);
+
+      if (!existing && ev.totalPts === 0) {
+        return { changed: false, prevTotal: 0, nextTotal: 0 };
+      }
+
+      const same =
+        Boolean(existing) &&
+        (Number(prevBonus?.todoDoneCount) || 0) === ev.doneCount &&
+        Boolean(prevBonus?.todoAllDone) === ev.isAllDone &&
+        (Number(prevBonus?.todoOverdue3Count) || 0) === ev.overdue3Count &&
+        (Number(prevBonus?.todoOverdue7Count) || 0) === ev.overdue7Count;
+
+      if (same) {
+        return { changed: false, prevTotal: prevTodo.totalPts, nextTotal: ev.totalPts };
+      }
+
+      commitLocalState((prev) => {
+        const curHs = prev.habitScore;
+        const base: ScoreRecord = curHs.records[dateStr]
+          ? JSON.parse(JSON.stringify(curHs.records[dateStr]))
+          : emptyScoreRecord(dateStr, curHs.rules);
+        base.bonus = {
+          ...base.bonus,
+          todoDoneCount: ev.doneCount,
+          todoAllDone: ev.isAllDone,
+          todoOverdue3Count: ev.overdue3Count,
+          todoOverdue7Count: ev.overdue7Count,
+        };
+        const allWithCur = { ...curHs.records, [dateStr]: base };
+        base.scoreSnapshot = calcDayScore(base, base.appliedWeights, curHs.rules, dateStr, allWithCur);
+        return {
+          ...prev,
+          habitScore: {
+            ...curHs,
+            records: { ...curHs.records, [dateStr]: base },
+          },
+          meta: { updatedAt: new Date().toISOString() },
+        };
+      });
+
+      const u = userRef.current;
+      if (u) {
+        enqueueDocSync(
+          `scoreRecords/${dateStr}`,
+          ['users', u.uid, 'scoreRecords', dateStr],
+          (uidStr) => {
+            const latest = stateRef.current.habitScore.records[dateStr];
+            if (!latest) return null;
+            const payload = buildScoreRecordPayload(dateStr, latest, uidStr);
+            const { ownerId: _o, date: _d, ...upd } = payload;
+            return { createData: payload, updateData: upd };
+          },
+          380,
+        );
+      }
+
+      return { changed: true, prevTotal: prevTodo.totalPts, nextTotal: ev.totalPts };
+    },
+    [commitLocalState, enqueueDocSync],
+  );
+
+  // Automatically keep today's todo completion bonuses in sync whenever tasks change
+  useEffect(() => {
+    if (!authReady || cloudMergePrompt) return;
+    syncTodoBonusForDate(currentDay);
+  }, [authReady, cloudMergePrompt, currentDay, state.tasks, syncTodoBonusForDate]);
+
   const toggleTask = useCallback(
     (id: string) => {
       const target = stateRef.current.tasks.find((t) => t.id === id);
       if (!target) return;
       const nextDone = !target.done;
       const nowIso = new Date().toISOString();
+      const todayStr = today();
+      const prevCompletedDate = target.done ? getTaskCompletedDate(target) : '';
+      const activeWeights = {
+        ...DEFAULT_SCORE_WEIGHTS,
+        ...(stateRef.current.habitScore.records[todayStr]?.appliedWeights ||
+          stateRef.current.habitScore.rules.weights),
+      };
+      const prevEval = evalTodoBonusForDate(todayStr, stateRef.current.tasks, activeWeights);
+
       const updatedTask: TaskItem = {
         ...target,
         done: nextDone,
@@ -2883,12 +3179,46 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           );
         }
       }
-      if (nextDone) {
-        triggerPet('praise', `任务「${target.title.slice(0, 18)}」搞定！已收入回收站！`);
+
+      // Immediately sync todo bonuses into Habit Score
+      const syncRes = syncTodoBonusForDate(todayStr);
+      if (!nextDone && prevCompletedDate && prevCompletedDate !== todayStr) {
+        syncTodoBonusForDate(prevCompletedDate);
       }
-      toast(nextDone ? '任务已完成，已自动移入回收站' : '已恢复为进行中');
+
+      if (nextDone) {
+        const nextEval = evalTodoBonusForDate(todayStr, stateRef.current.tasks, activeWeights);
+        const bonusParts: string[] = [];
+        const dragDays = getTaskDragDays(target, todayStr);
+        if (dragDays >= 7) {
+          bonusParts.push(`斩杀拖延 ${dragDays} 天待办 +${activeWeights.todoOverdue7}`);
+        } else if (dragDays >= 3) {
+          bonusParts.push(`攻克拖延 ${dragDays} 天待办 +${activeWeights.todoOverdue3}`);
+        }
+        if (nextEval.volumePts > prevEval.volumePts) {
+          bonusParts.push(`完成 ${nextEval.doneCount} 件待办 +${nextEval.volumePts - prevEval.volumePts}`);
+        }
+        if (nextEval.isAllDone && !prevEval.isAllDone) {
+          bonusParts.push(`今日待办 100% 全清 +${nextEval.allDonePts}`);
+        }
+
+        const gained = Math.max(0, syncRes.nextTotal - syncRes.prevTotal);
+        if (bonusParts.length > 0 && gained > 0) {
+          triggerPet(
+            'celebrate',
+            `太猛了！${bonusParts.join(' · ')}，习惯分额外 +${gained}！`,
+            gained,
+          );
+          toast(`任务已完成！${bonusParts.join(' · ')}（共 +${gained} 分）`);
+        } else {
+          triggerPet('praise', `任务「${target.title.slice(0, 18)}」搞定！已收入回收站！`);
+          toast('任务已完成，已自动移入回收站');
+        }
+      } else {
+        toast('已恢复为进行中');
+      }
     },
-    [commitLocalState, enqueueDocSync, persistTask, toast, triggerPet],
+    [commitLocalState, enqueueDocSync, persistTask, syncTodoBonusForDate, toast, triggerPet],
   );
 
   const setTaskProgress = useCallback(
@@ -4044,7 +4374,9 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setQuickSearchOpen,
       cloudMergePrompt,
       resolvingMerge,
+      mergeProgress,
       resolveCloudMerge,
+      cancelCloudMerge,
       dismissCloudMergePrompt,
       signInGoogle,
       signOutGoogle,
@@ -4093,6 +4425,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       pushMilestoneToToday,
       toggleLongPlanRoutine,
       mutateScoreRecord,
+      syncTodoBonusForDate,
       updateScoreConfig,
       importHabitScoreJson,
       claimAchievement,
@@ -4133,7 +4466,9 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       quickSearchOpen,
       cloudMergePrompt,
       resolvingMerge,
+      mergeProgress,
       resolveCloudMerge,
+      cancelCloudMerge,
       dismissCloudMergePrompt,
       signInGoogle,
       signOutGoogle,
@@ -4182,6 +4517,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       pushMilestoneToToday,
       toggleLongPlanRoutine,
       mutateScoreRecord,
+      syncTodoBonusForDate,
       updateScoreConfig,
       importHabitScoreJson,
       claimAchievement,

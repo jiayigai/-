@@ -70,13 +70,16 @@ const WorkbenchShell: React.FC = () => {
     setPage,
     user,
     syncStatus,
+    syncError,
     pendingSyncCount,
     isOnline,
     toasts,
     setQuickSearchOpen,
     cloudMergePrompt,
     resolvingMerge,
+    mergeProgress,
     resolveCloudMerge,
+    cancelCloudMerge,
     dismissCloudMergePrompt,
     signInGoogle,
     syncNow,
@@ -466,14 +469,12 @@ const WorkbenchShell: React.FC = () => {
               ? '检测到云端数据少于本机（已暂停覆盖）'
               : '检测到云端已有同步数据'
           }
-          onClose={() => {
-            if (!resolvingMerge) dismissCloudMergePrompt();
-          }}
+          onClose={() => dismissCloudMergePrompt()}
         >
           <div className="space-y-4">
             <p className="text-sm text-[var(--soft-ink)] leading-relaxed">
               {cloudMergePrompt.reason === 'cloud-smaller'
-                ? '为防止更新或跨端同步导致本机待办或购物清单丢失，已自动保存本机安全快照并暂停直接覆盖。建议将本机与云端数据安全合并：'
+                ? '为防止更新或跨端同步导致本机待办、备忘录或购物清单丢失，已自动保存本机安全快照并暂停直接覆盖。建议将本机与云端数据安全合并：'
                 : '当前 Google 账号在云端已有工作台数据，而本机浏览器也有未同步的本地记录。建议选择合并以完整保留两端数据：'}
             </p>
             <div className="grid grid-cols-2 gap-3 text-xs">
@@ -482,25 +483,58 @@ const WorkbenchShell: React.FC = () => {
                 <div className="text-[var(--muted)] tabular-nums">
                   {cloudMergePrompt.cloudTaskCount} 条待办 · {cloudMergePrompt.cloudShoppingCount} 项清单
                 </div>
-                <div className="text-[var(--muted)] tabular-nums">{cloudMergePrompt.cloudScoreDays} 天打分</div>
+                <div className="text-[var(--muted)] tabular-nums">
+                  {cloudMergePrompt.cloudScoreDays} 天打分 · {cloudMergePrompt.cloudMemoCount} 条备忘
+                </div>
               </div>
               <div className="rounded-xl border border-[var(--accent)]/40 bg-[var(--surface)] p-3 space-y-1">
                 <div className="font-semibold text-[var(--ink)]">本机数据</div>
                 <div className="text-[var(--ink)] tabular-nums">
                   {cloudMergePrompt.localTaskCount} 条待办 · {cloudMergePrompt.localShoppingCount} 项清单
                 </div>
-                <div className="text-[var(--muted)] tabular-nums">{cloudMergePrompt.localScoreDays} 天打分</div>
+                <div className="text-[var(--muted)] tabular-nums">
+                  {cloudMergePrompt.localScoreDays} 天打分 · {cloudMergePrompt.localMemoCount} 条备忘
+                </div>
               </div>
             </div>
+            {resolvingMerge && mergeProgress && (
+              <div className="rounded-lg border border-[var(--accent)]/35 bg-[var(--surface)] px-3 py-2 text-xs text-[var(--soft-ink)] flex items-center gap-2">
+                <RefreshCw className="w-3.5 h-3.5 animate-spin text-[var(--accent-deep)] shrink-0" />
+                <span>{mergeProgress}</span>
+              </div>
+            )}
+            {!resolvingMerge && syncError && (
+              <div className="rounded-lg border border-[var(--danger)]/40 bg-[var(--danger)]/8 px-3 py-2 text-xs text-[var(--danger)] leading-relaxed">
+                {syncError}
+              </div>
+            )}
             <div className="flex flex-wrap justify-end gap-2.5 pt-2">
-              <button
-                type="button"
-                disabled={resolvingMerge}
-                onClick={() => void resolveCloudMerge('cloud')}
-                className="px-4 py-2 rounded-lg border border-[var(--line)] text-xs font-medium text-[var(--soft-ink)] hover:bg-[var(--surface-subtle)] disabled:opacity-60"
-              >
-                仅用云端覆盖本机
-              </button>
+              {resolvingMerge ? (
+                <button
+                  type="button"
+                  onClick={cancelCloudMerge}
+                  className="px-4 py-2 rounded-lg border border-[var(--line)] text-xs font-medium text-[var(--soft-ink)] hover:bg-[var(--surface-subtle)]"
+                >
+                  取消并保留本机数据
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={dismissCloudMergePrompt}
+                    className="px-3.5 py-2 rounded-lg border border-[var(--line)] text-xs font-medium text-[var(--muted)] hover:bg-[var(--surface-subtle)]"
+                  >
+                    暂留本机
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void resolveCloudMerge('cloud')}
+                    className="px-3.5 py-2 rounded-lg border border-[var(--line)] text-xs font-medium text-[var(--soft-ink)] hover:bg-[var(--surface-subtle)]"
+                  >
+                    仅用云端覆盖本机
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 disabled={resolvingMerge}
@@ -508,7 +542,7 @@ const WorkbenchShell: React.FC = () => {
                 className="px-4 py-2 rounded-lg text-xs font-medium text-white bg-[var(--accent)] hover:opacity-90 inline-flex items-center gap-1.5 disabled:opacity-60"
               >
                 {resolvingMerge && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
-                合并本机与云端（推荐）
+                {resolvingMerge ? '合并同步中…' : '合并本机与云端（推荐）'}
               </button>
             </div>
           </div>

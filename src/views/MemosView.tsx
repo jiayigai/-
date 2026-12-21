@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CalendarPlus,
@@ -37,13 +37,44 @@ export const MemosView: React.FC = () => {
     toast,
   } = useWorkbench();
 
-  const [draft, setDraft] = useState('');
+const MEMO_DRAFT_STORAGE_KEY = 'shiguang-memo-draft-v1';
+
+  const [draft, setDraft] = useState<string>(() => {
+    try {
+      return localStorage.getItem(MEMO_DRAFT_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
   const [search, setSearch] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
   const [quadMenuMemoId, setQuadMenuMemoId] = useState<string | null>(null);
   const [eventModalInit, setEventModalInit] = useState<Partial<CalendarEvent> | null>(null);
   const [taskModalInit, setTaskModalInit] = useState<Partial<TaskItem> | null>(null);
+
+  const activeEditRef = useRef<{ id: string | null; text: string }>({ id: null, text: '' });
+  activeEditRef.current = { id: editingId, text: editingText };
+
+  useEffect(() => {
+    try {
+      if (draft) localStorage.setItem(MEMO_DRAFT_STORAGE_KEY, draft);
+      else localStorage.removeItem(MEMO_DRAFT_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }, [draft]);
+
+  // Auto-save any active inline edit if the user leaves MemosView without clicking Save
+  useEffect(() => {
+    return () => {
+      const { id, text } = activeEditRef.current;
+      const cleaned = text.trim();
+      if (id && cleaned) {
+        updateMemo(id, cleaned);
+      }
+    };
+  }, [updateMemo]);
 
   const memos = state.memos || [];
 
@@ -155,7 +186,12 @@ export const MemosView: React.FC = () => {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setPage('home')}
+              onClick={() => {
+                if (editingId && editingText.trim()) {
+                  updateMemo(editingId, editingText.trim());
+                }
+                setPage('home');
+              }}
               className="inline-flex items-center gap-1 rounded-lg border border-[var(--line)] bg-[var(--surface-strong)] px-2.5 py-1 text-xs font-medium text-[var(--soft-ink)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)] transition-colors"
             >
               <ArrowLeft className="w-3.5 h-3.5" /> 返回今日首页
@@ -199,7 +235,7 @@ export const MemosView: React.FC = () => {
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               handleAddSingle();
             }

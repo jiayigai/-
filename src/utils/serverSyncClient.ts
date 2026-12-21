@@ -39,12 +39,37 @@ async function parseJsonSafe(res: Response): Promise<Record<string, unknown>> {
   }
 }
 
+const DEFAULT_SYNC_TIMEOUT_MS = 12_000;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = DEFAULT_SYNC_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('连接同步服务器超时，请检查服务器网络或地址后重试');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function fetchServerSyncStatus(): Promise<ServerSyncStatusResponse | null> {
   try {
-    const res = await fetch(buildApiUrl('/api/sync/status'), {
-      method: 'GET',
-      cache: 'no-store',
-    });
+    const res = await fetchWithTimeout(
+      buildApiUrl('/api/sync/status'),
+      {
+        method: 'GET',
+        cache: 'no-store',
+      },
+      6_000,
+    );
     if (!res.ok) return null;
     const data = await parseJsonSafe(res);
     if (data.ok !== true) return null;
@@ -62,7 +87,7 @@ export async function fetchServerSyncStatus(): Promise<ServerSyncStatusResponse 
 }
 
 export async function setupServerSyncPassphrase(passphrase: string): Promise<{ token: string }> {
-  const res = await fetch(buildApiUrl('/api/sync/setup'), {
+  const res = await fetchWithTimeout(buildApiUrl('/api/sync/setup'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ passphrase }),
@@ -81,7 +106,7 @@ export async function loginServerSync(passphrase: string): Promise<{
   updatedAt: string | null;
   connectedDevices: number;
 }> {
-  const res = await fetch(buildApiUrl('/api/sync/login'), {
+  const res = await fetchWithTimeout(buildApiUrl('/api/sync/login'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ passphrase }),
@@ -100,13 +125,17 @@ export async function loginServerSync(passphrase: string): Promise<{
 }
 
 export async function fetchServerState(token: string): Promise<ServerStateResponse> {
-  const res = await fetch(buildApiUrl('/api/sync/state'), {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${token}`,
+  const res = await fetchWithTimeout(
+    buildApiUrl('/api/sync/state'),
+    {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      cache: 'no-store',
     },
-    cache: 'no-store',
-  });
+    15_000,
+  );
   const data = await parseJsonSafe(res);
   if (!res.ok) {
     throw new Error(typeof data.error === 'string' ? data.error : '读取服务器数据失败');
@@ -128,19 +157,23 @@ export async function pushServerState(
   clientId: string,
   options?: { forceBackup?: boolean; backupReason?: string },
 ): Promise<{ revision: number; updatedAt: string; backups: ServerBackupMeta[] }> {
-  const res = await fetch(buildApiUrl('/api/sync/state'), {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
+  const res = await fetchWithTimeout(
+    buildApiUrl('/api/sync/state'),
+    {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        state,
+        clientId,
+        forceBackup: options?.forceBackup,
+        backupReason: options?.backupReason,
+      }),
     },
-    body: JSON.stringify({
-      state,
-      clientId,
-      forceBackup: options?.forceBackup,
-      backupReason: options?.backupReason,
-    }),
-  });
+    15_000,
+  );
   const data = await parseJsonSafe(res);
   if (!res.ok) {
     throw new Error(typeof data.error === 'string' ? data.error : '同步至服务器失败');
@@ -156,7 +189,7 @@ export async function createServerSnapshotApi(
   token: string,
   reason?: string,
 ): Promise<{ backups: ServerBackupMeta[] }> {
-  const res = await fetch(buildApiUrl('/api/sync/backups/create'), {
+  const res = await fetchWithTimeout(buildApiUrl('/api/sync/backups/create'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -177,12 +210,16 @@ export async function restoreServerSnapshotApi(
   token: string,
   backupId: string,
 ): Promise<{ revision: number; updatedAt: string; state: Partial<WorkbenchState>; backups: ServerBackupMeta[] }> {
-  const res = await fetch(buildApiUrl(`/api/sync/backups/${encodeURIComponent(backupId)}/restore`), {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
+  const res = await fetchWithTimeout(
+    buildApiUrl(`/api/sync/backups/${encodeURIComponent(backupId)}/restore`),
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
     },
-  });
+    15_000,
+  );
   const data = await parseJsonSafe(res);
   if (!res.ok || !data.state) {
     throw new Error(typeof data.error === 'string' ? data.error : '恢复服务器快照失败');

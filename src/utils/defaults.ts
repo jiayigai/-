@@ -157,6 +157,7 @@ export const DEFAULT_SCORE_WEIGHTS: ScoreWeights = {
   meditate: 2, meditate10: 2, meditate20: 3,
   emotionCheck: 2, emotion2: 2, emotion3: 3, declutter: 2,
   cleanDay: 2, cleanComeback: 4, clean7: 20, clean30: 80, weeklyDiligence: 10,
+  todoMany3: 2, todoMany5: 4, todoMany8: 7, todoAllDone: 5, todoOverdue3: 2, todoOverdue7: 4,
   porn: 3, stayUpLate1: 3, stayUpLate2: 5,
   shortVideo: 2, shortVideo30: 2, shortVideo60: 4, shortVideo120: 6,
   junkFood: 2, sedentary: 2, impulseBuy: 2,
@@ -689,6 +690,142 @@ export function evalSobrietyScore(
   };
 }
 
+export interface TodoBonusEval {
+  doneCount: number;
+  dueTotal: number;
+  dueDone: number;
+  completionRate: number;
+  isAllDone: boolean;
+  volumePts: number;
+  volumeTierLabel: string;
+  allDonePts: number;
+  overdue3Count: number;
+  overdue7Count: number;
+  overduePts: number;
+  overdueTasks: Array<{ id: string; title: string; dragDays: number; pts: number; tier: '3d' | '7d' }>;
+  totalPts: number;
+}
+
+function isoDateFromTimestamp(ts: string | null | undefined): string {
+  if (!ts) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(ts)) return ts;
+  const d = new Date(ts);
+  if (!isNaN(d.getTime())) return iso(d);
+  const m = ts.match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : '';
+}
+
+export function getTaskCompletedDate(task: TaskItem): string {
+  if (!task.done) return '';
+  return isoDateFromTimestamp(task.completedAt) || task.due || '';
+}
+
+export function getTaskDragDays(task: TaskItem, refDateStr: string): number {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(refDateStr)) return 0;
+  let maxDays = 0;
+
+  if (task.rolledOverFrom && /^\d{4}-\d{2}-\d{2}$/.test(task.rolledOverFrom) && task.rolledOverFrom < refDateStr) {
+    maxDays = Math.max(maxDays, diffDays(refDateStr, task.rolledOverFrom));
+  }
+
+  if (task.due && /^\d{4}-\d{2}-\d{2}$/.test(task.due) && task.due < refDateStr) {
+    maxDays = Math.max(maxDays, diffDays(refDateStr, task.due));
+  }
+
+  const createdDate = isoDateFromTimestamp(task.createdAt);
+  if (
+    !task.recurrenceSourceId &&
+    createdDate &&
+    createdDate < refDateStr &&
+    (!task.due || task.due <= refDateStr)
+  ) {
+    maxDays = Math.max(maxDays, diffDays(refDateStr, createdDate));
+  }
+
+  return Math.max(0, maxDays);
+}
+
+export function calcTodoBonusFromRecord(
+  bonus: Partial<ScoreRecord['bonus']> | undefined,
+  weightsOverride?: Partial<ScoreWeights>,
+): { volumePts: number; allDonePts: number; overduePts: number; totalPts: number } {
+  const w: ScoreWeights = { ...DEFAULT_SCORE_WEIGHTS, ...(weightsOverride || {}) };
+  const doneCount = Math.max(0, Number(bonus?.todoDoneCount) || 0);
+  const volumePts =
+    doneCount >= 8 ? w.todoMany8 : doneCount >= 5 ? w.todoMany5 : doneCount >= 3 ? w.todoMany3 : 0;
+  const allDonePts = bonus?.todoAllDone ? w.todoAllDone : 0;
+  const overdue3Count = Math.max(0, Number(bonus?.todoOverdue3Count) || 0);
+  const overdue7Count = Math.max(0, Number(bonus?.todoOverdue7Count) || 0);
+  const overduePts = overdue3Count * w.todoOverdue3 + overdue7Count * w.todoOverdue7;
+  return { volumePts, allDonePts, overduePts, totalPts: volumePts + allDonePts + overduePts };
+}
+
+export function evalTodoBonusForDate(
+  dateStr: string,
+  tasks: TaskItem[],
+  weightsOverride?: Partial<ScoreWeights>,
+): TodoBonusEval {
+  const w: ScoreWeights = { ...DEFAULT_SCORE_WEIGHTS, ...(weightsOverride || {}) };
+
+  const completedToday = tasks.filter((t) => t.done && getTaskCompletedDate(t) === dateStr);
+  const doneCount = completedToday.length;
+
+  const dayScheduled = tasks.filter((t) => t.due === dateStr && (!t.deleted || t.done));
+  const dueTotal = dayScheduled.length;
+  const dueDone = dayScheduled.filter((t) => t.done).length;
+  const completionRate = dueTotal > 0 ? Math.round((dueDone / dueTotal) * 100) : 0;
+  const isAllDone = dueTotal > 0 && dueDone === dueTotal;
+
+  let volumePts = 0;
+  let volumeTierLabel = '未达标（≥3件触发）';
+  if (doneCount >= 8) {
+    volumePts = w.todoMany8;
+    volumeTierLabel = '高效爆发（≥8件）';
+  } else if (doneCount >= 5) {
+    volumePts = w.todoMany5;
+    volumeTierLabel = '推进给力（≥5件）';
+  } else if (doneCount >= 3) {
+    volumePts = w.todoMany3;
+    volumeTierLabel = '稳步清障（≥3件）';
+  }
+
+  const allDonePts = isAllDone ? w.todoAllDone : 0;
+
+  let overdue3Count = 0;
+  let overdue7Count = 0;
+  const overdueTasks: TodoBonusEval['overdueTasks'] = [];
+
+  completedToday.forEach((task) => {
+    const dragDays = getTaskDragDays(task, dateStr);
+    if (dragDays >= 7) {
+      overdue7Count++;
+      overdueTasks.push({ id: task.id, title: task.title, dragDays, pts: w.todoOverdue7, tier: '7d' });
+    } else if (dragDays >= 3) {
+      overdue3Count++;
+      overdueTasks.push({ id: task.id, title: task.title, dragDays, pts: w.todoOverdue3, tier: '3d' });
+    }
+  });
+
+  overdueTasks.sort((a, b) => b.dragDays - a.dragDays);
+  const overduePts = overdue3Count * w.todoOverdue3 + overdue7Count * w.todoOverdue7;
+
+  return {
+    doneCount,
+    dueTotal,
+    dueDone,
+    completionRate,
+    isAllDone,
+    volumePts,
+    volumeTierLabel,
+    allDonePts,
+    overdue3Count,
+    overdue7Count,
+    overduePts,
+    overdueTasks,
+    totalPts: volumePts + allDonePts + overduePts,
+  };
+}
+
 export function calcDayScore(
   rec: Partial<ScoreRecord> | undefined,
   weightsOverride?: Partial<ScoreWeights>,
@@ -752,7 +889,8 @@ export function calcDayScore(
 
   const bn = rec.bonus || ({} as ScoreRecord['bonus']);
   const sobriety = evalSobrietyScore(dateStr || today(), rec, allRecords || {}, w);
-  let b = sobriety.bonusPts;
+  const todoBonus = calcTodoBonusFromRecord(bn, w);
+  let b = sobriety.bonusPts + todoBonus.totalPts;
   if (bn.clean7) b += w.clean7;
   if (bn.clean30) b += w.clean30;
   if (bn.weeklyDiligence) b += w.weeklyDiligence;
@@ -809,7 +947,16 @@ export function emptyScoreRecord(dateStr: string, rules?: ScoreRules): ScoreReco
       writeShort: 0, writeLong: 0, gym: 'none', instLong: 0, instShort: 0, vocal: 0, financeReview: false,
     },
     mind: { meditate: 0, emotionCheck: false, declutterItems: 0, declutterNotes: 0, declutterFiles: 0 },
-    bonus: { cleanDay: false, clean7: false, clean30: false, weeklyDiligence: false },
+    bonus: {
+      cleanDay: false,
+      clean7: false,
+      clean30: false,
+      weeklyDiligence: false,
+      todoDoneCount: 0,
+      todoAllDone: false,
+      todoOverdue3Count: 0,
+      todoOverdue7Count: 0,
+    },
     penalty: {
       porn: 0,
       stayUp: 'none',

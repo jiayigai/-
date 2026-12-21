@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BellRing,
@@ -29,7 +29,6 @@ import {
   FREQ_HYGIENE_RULES,
   minutesOf,
   normalizeDailySheet,
-  pad,
   taskProgress,
   TIME_BLOCKS,
   today,
@@ -122,9 +121,17 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenAiAssistant }) => {
   const [editingEvent, setEditingEvent] = useState<Partial<CalendarEvent> | null>(null);
   const [newTodoDrafts, setNewTodoDrafts] = useState<Record<number, string>>({});
   const [newMemoDraft, setNewMemoDraft] = useState('');
+  const [memoDrafts, setMemoDrafts] = useState<Record<string, string>>({});
+  const memoSaveTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const newMemoDraftRef = useRef('');
+  newMemoDraftRef.current = newMemoDraft;
+  const memoDraftsRef = useRef<Record<string, string>>({});
+  memoDraftsRef.current = memoDrafts;
 
-  const MAX_HOME_MEMO_ROWS = 4;
+  const MAX_HOME_MEMO_ROWS = 8;
   const persistentMemos = state.memos || [];
+  const persistentMemosRef = useRef(persistentMemos);
+  persistentMemosRef.current = persistentMemos;
   const visibleMemos = persistentMemos.slice(0, MAX_HOME_MEMO_ROWS);
   const totalMemoLines = persistentMemos.reduce(
     (sum, m) => sum + Math.max(1, m.content.split(/\r?\n/).length),
@@ -132,13 +139,80 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenAiAssistant }) => {
   );
   const memoOverflows = persistentMemos.length > MAX_HOME_MEMO_ROWS || totalMemoLines > MAX_HOME_MEMO_ROWS;
 
-  const handleQuickAddMemo = () => {
-    const trimmed = newMemoDraft.trim();
-    if (!trimmed) return;
-    addMemo(trimmed);
+  const handleQuickAddMemo = (silentIfEmpty = false) => {
+    const trimmed = newMemoDraftRef.current.trim();
+    if (!trimmed) {
+      if (!silentIfEmpty) setNewMemoDraft('');
+      return;
+    }
+    newMemoDraftRef.current = '';
     setNewMemoDraft('');
-    toast('已加入备忘录（永久保留）');
+    addMemo(trimmed);
+    toast('已保存至备忘录（永久保留）');
   };
+
+  const commitMemoEdit = (memoId: string, originalContent: string, rawVal?: string) => {
+    const timer = memoSaveTimersRef.current[memoId];
+    if (timer) {
+      clearTimeout(timer);
+      delete memoSaveTimersRef.current[memoId];
+    }
+    const candidate = (rawVal ?? memoDraftsRef.current[memoId] ?? originalContent).trim();
+    setMemoDrafts((prev) => {
+      if (!(memoId in prev)) return prev;
+      const next = { ...prev };
+      delete next[memoId];
+      return next;
+    });
+    if (candidate && candidate !== originalContent) {
+      updateMemo(memoId, candidate);
+    }
+  };
+
+  const handleMemoInlineChange = (memoId: string, originalContent: string, nextVal: string) => {
+    setMemoDrafts((prev) => ({ ...prev, [memoId]: nextVal }));
+    const prevTimer = memoSaveTimersRef.current[memoId];
+    if (prevTimer) clearTimeout(prevTimer);
+    memoSaveTimersRef.current[memoId] = setTimeout(() => {
+      delete memoSaveTimersRef.current[memoId];
+      const cleaned = nextVal.trim();
+      if (cleaned && cleaned !== originalContent) {
+        updateMemo(memoId, cleaned);
+      }
+    }, 450);
+  };
+
+  // Flush any unsubmitted memo draft or in-progress inline edit when navigating away or closing the page
+  useEffect(() => {
+    const flushAllMemos = () => {
+      const pendingNew = newMemoDraftRef.current.trim();
+      if (pendingNew) {
+        newMemoDraftRef.current = '';
+        addMemo(pendingNew);
+      }
+      const pendingEdits = memoDraftsRef.current;
+      const currentMemos = persistentMemosRef.current;
+      Object.entries(pendingEdits).forEach(([id, rawVal]) => {
+        const cleaned = rawVal.trim();
+        const orig = currentMemos.find((m) => m.id === id)?.content;
+        if (cleaned && orig !== undefined && cleaned !== orig) {
+          updateMemo(id, cleaned);
+        }
+      });
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushAllMemos();
+    };
+    window.addEventListener('pagehide', flushAllMemos);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flushAllMemos);
+      document.removeEventListener('visibilitychange', onVisibility);
+      Object.values(memoSaveTimersRef.current).forEach((timer) => clearTimeout(timer));
+      memoSaveTimersRef.current = {};
+      flushAllMemos();
+    };
+  }, [addMemo, updateMemo]);
 
   const jumpDate = (nextDate: string) => {
     if (!nextDate) return;
@@ -677,94 +751,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenAiAssistant }) => {
               </p>
             </section>
 
-            {/* Core 4 Habits synced with Habit Score v2.1 */}
-            <section className="pt-2.5 border-t border-[var(--paper-rule)]">
-              <div className="flex items-center gap-2 mb-2">
-                <span className="w-2 h-2 bg-[var(--paper-accent)] shrink-0" />
-                <h2 className="text-xs font-bold tracking-wider">核心习惯</h2>
-                <span className="ml-auto text-[10px] tracking-[0.2em] text-[var(--paper-muted)] uppercase">
-                  Core Habits
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                {CORE_HABITS.map((habit) => {
-                  const on = habit.isOn(homeScoreRec.routine);
-                  return (
-                    <button
-                      key={habit.id}
-                      type="button"
-                      onClick={() =>
-                        mutateScoreRecord(t, (rec) => {
-                          habit.toggle(rec.routine, !on);
-                        })
-                      }
-                      className={`rounded-md border px-2.5 py-2 text-left flex items-center gap-2 transition-colors ${
-                        on
-                          ? 'border-[var(--paper-accent)] bg-[var(--paper-accent-soft)] text-[var(--paper-ink)]'
-                          : 'border-dashed border-[var(--paper-line)] hover:border-[var(--paper-rule)] text-[var(--paper-ink)]'
-                      }`}
-                    >
-                      <span
-                        className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
-                          on
-                            ? 'bg-[var(--paper-accent)] border-[var(--paper-accent)] text-white animate-check-pop'
-                            : 'border-[var(--paper-rule)]'
-                        }`}
-                      >
-                        {on && <Check className="w-2.5 h-2.5" />}
-                      </span>
-                      <span className="min-w-0">
-                        <span className="block text-xs font-semibold leading-tight truncate">{habit.label}</span>
-                        <span className="block text-[10px] text-[var(--paper-muted)] leading-tight truncate mt-0.5">
-                          {habit.sub}
-                        </span>
-                      </span>
-                    </button>
-                  );
-                })}
-                {dueHygieneReminders.length > 0 && (
-                  <div className="no-print col-span-2 rounded-md border border-[var(--paper-accent)]/45 bg-[var(--paper-accent-soft)] px-2.5 py-2 space-y-1.5">
-                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--paper-accent)]">
-                      <BellRing className="w-3.5 h-3.5 shrink-0" />
-                      <span>周期习惯自动提醒（已同步今日待办）</span>
-                    </div>
-                    <div className="space-y-1">
-                      {dueHygieneReminders.map(({ rule, info }) => (
-                        <div key={rule.field} className="flex items-center justify-between gap-2 text-[11px]">
-                          <span className="truncate text-[var(--paper-ink)]">
-                            {rule.label} · {info.gap !== null && info.gap > rule.penaltyAfterDays ? `已超 ${info.gap} 天` : '明日即扣分'}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              mutateScoreRecord(t, (rec) => {
-                                rec.routine[rule.field] = true;
-                              })
-                            }
-                            className="px-2 py-0.5 rounded border border-[var(--paper-accent)] text-[10px] font-medium text-[var(--paper-accent)] hover:bg-[var(--paper-accent)] hover:text-white shrink-0 transition-colors"
-                          >
-                            完成
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setPage('score')}
-                  className="col-span-2 flex items-center justify-between pt-1.5 mt-0.5 border-t border-dashed border-[var(--paper-line)] text-xs text-[var(--paper-accent)] hover:underline"
-                >
-                  <span className="font-mono-num">
-                    今日 {homeDayScore.net >= 0 ? '+' : ''}
-                    {homeDayScore.net} 分 · 可用积分 {homeGlobal.availablePts}
-                  </span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </section>
-
-            {/* Persistent Numbered Memo (never disappears unless explicitly deleted) */}
+            {/* Persistent Numbered Memo (occupies former Core Habits + Memo space) */}
             <section className="pt-3 border-t border-[var(--paper-rule)] flex-1 flex flex-col">
               <div className="flex items-center gap-2 mb-2">
                 <span className="w-2 h-2 bg-[var(--paper-accent)] shrink-0" />
@@ -776,7 +763,10 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenAiAssistant }) => {
                 )}
                 <button
                   type="button"
-                  onClick={() => setPage('memos')}
+                  onClick={() => {
+                    handleQuickAddMemo(true);
+                    setPage('memos');
+                  }}
                   title="打开全屏备忘录"
                   className="no-print ml-auto inline-flex items-center gap-1 text-[10px] font-medium text-[var(--paper-accent)] hover:underline"
                 >
@@ -788,10 +778,11 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenAiAssistant }) => {
                 {visibleMemos.map((memo, idx) => {
                   const firstLine = memo.content.split(/\r?\n/)[0] || memo.content;
                   const isMultiLine = memo.content.includes('\n');
+                  const displayValue = memoDrafts[memo.id] ?? memo.content;
                   return (
                     <div
                       key={memo.id}
-                      className="group grid grid-cols-[20px_1fr_auto] gap-1.5 items-center py-1 border-b border-dashed border-[var(--paper-line)]"
+                      className="group grid grid-cols-[20px_1fr_auto] gap-1.5 items-center py-1.5 border-b border-dashed border-[var(--paper-line)]"
                     >
                       <span className="font-mono-num text-[11px] font-semibold text-[var(--paper-accent)]">
                         {idx + 1}.
@@ -807,18 +798,13 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenAiAssistant }) => {
                         </button>
                       ) : (
                         <input
-                          key={`${memo.id}-${memo.updatedAt}`}
-                          defaultValue={memo.content}
-                          onBlur={(e) => {
-                            const nextVal = e.target.value.trim();
-                            if (!nextVal) {
-                              e.target.value = memo.content;
-                            } else if (nextVal !== memo.content) {
-                              updateMemo(memo.id, nextVal);
-                            }
-                          }}
+                          value={displayValue}
+                          onChange={(e) => handleMemoInlineChange(memo.id, memo.content, e.target.value)}
+                          onBlur={(e) => commitMemoEdit(memo.id, memo.content, e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                              (e.target as HTMLInputElement).blur();
+                            }
                           }}
                           className="w-full min-w-0 bg-transparent text-xs focus:outline-none"
                         />
@@ -875,27 +861,29 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenAiAssistant }) => {
                   );
                 })}
 
-                {/* Quick Add Row */}
-                <div className="no-print grid grid-cols-[20px_1fr_auto] gap-1.5 items-center py-1 border-b border-dashed border-[var(--paper-line)]">
+                {/* Quick Add Row (auto-saves on Enter, button click, blur, or leaving page) */}
+                <div className="no-print grid grid-cols-[20px_1fr_auto] gap-1.5 items-center py-1.5 border-b border-dashed border-[var(--paper-line)]">
                   <span className="font-mono-num text-[10px] text-[var(--paper-muted)]">
                     {persistentMemos.length + 1}.
                   </span>
                   <input
                     value={newMemoDraft}
                     onChange={(e) => setNewMemoDraft(e.target.value)}
+                    onBlur={() => handleQuickAddMemo(true)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                         e.preventDefault();
-                        handleQuickAddMemo();
+                        handleQuickAddMemo(false);
                       }
                     }}
-                    placeholder="记一条备忘，回车添加（不删不消失）…"
+                    placeholder="记一条备忘，回车或点击空白处自动保存…"
                     className="w-full min-w-0 bg-transparent text-xs focus:outline-none"
                   />
                   <button
                     type="button"
                     disabled={!newMemoDraft.trim()}
-                    onClick={handleQuickAddMemo}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => handleQuickAddMemo(false)}
                     aria-label="添加备忘"
                     className="p-1 rounded text-[var(--paper-accent)] hover:bg-[var(--paper-accent-soft)] disabled:opacity-35"
                   >
@@ -907,8 +895,11 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenAiAssistant }) => {
               {memoOverflows ? (
                 <button
                   type="button"
-                  onClick={() => setPage('memos')}
-                  className="no-print mt-2 w-full rounded-md border border-[var(--paper-accent)]/40 bg-[var(--paper-accent-soft)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--paper-accent)] hover:opacity-90 flex items-center justify-between transition-opacity"
+                  onClick={() => {
+                    handleQuickAddMemo(true);
+                    setPage('memos');
+                  }}
+                  className="no-print mt-2.5 w-full rounded-md border border-[var(--paper-accent)]/40 bg-[var(--paper-accent-soft)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--paper-accent)] hover:opacity-90 flex items-center justify-between transition-opacity"
                 >
                   <span>
                     已超出 {MAX_HOME_MEMO_ROWS} 行（共 {persistentMemos.length} 条）· 查看全屏备忘录
@@ -916,133 +907,101 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenAiAssistant }) => {
                   <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                 </button>
               ) : (
-                <p className="no-print text-[10px] text-[var(--paper-muted)] mt-1.5">
-                  永久保留除非主动删除 · 悬停条目可一键加入日程或四象限
+                <p className="no-print text-[10px] text-[var(--paper-muted)] mt-2">
+                  输入后自动保存且永久保留 · 悬停条目可一键加入日程或四象限
                 </p>
               )}
             </section>
           </div>
         </div>
 
-        {/* Footer: Review / Tomorrow / Mood */}
-        <footer className="grid grid-cols-1 md:grid-cols-3 gap-6 mt-5 pt-4 border-t-2 border-[var(--paper-ink)]">
-          <section>
-            <div className="flex items-center gap-2 mb-2">
-              <h2 className="text-xs font-bold tracking-wider">今日复盘</h2>
-              <span className="text-[10px] tracking-[0.18em] text-[var(--paper-muted)] uppercase">Review</span>
-            </div>
-            {(
-              [
-                ['done', '做到'],
-                ['missed', '没做到'],
-                ['reason', '原因'],
-                ['improve', '改进'],
-              ] as const
-            ).map(([key, label]) => (
-              <div key={key} className="grid grid-cols-[44px_1fr] gap-2 items-center py-1">
-                <span className="text-[11px] font-semibold">{label}</span>
-                <input
-                  maxLength={80}
-                  value={daily.review[key] || ''}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    updateDailySheet(t, (s) => ({
-                      ...s,
-                      review: { ...s.review, [key]: val },
-                    }));
-                  }}
-                  className="w-full bg-transparent border-0 border-b border-dashed border-[var(--paper-line)] py-0.5 text-xs focus:outline-none focus:border-[var(--paper-accent)]"
-                />
-              </div>
-            ))}
-          </section>
+        {/* Footer: Core Habits (replaces removed Review / Tomorrow / Mood) */}
+        <footer className="mt-5 pt-4 border-t-2 border-[var(--paper-ink)]">
+          <div className="flex flex-wrap items-center gap-2 mb-3">
+            <span className="w-2 h-2 bg-[var(--paper-accent)] shrink-0" />
+            <h2 className="text-xs font-bold tracking-wider">核心习惯</h2>
+            <span className="text-[10px] tracking-[0.2em] text-[var(--paper-muted)] uppercase">
+              Core Habits
+            </span>
+            <button
+              type="button"
+              onClick={() => setPage('score')}
+              className="no-print ml-auto inline-flex items-center gap-1.5 text-xs text-[var(--paper-accent)] hover:underline"
+            >
+              <span className="font-mono-num">
+                今日 {homeDayScore.net >= 0 ? '+' : ''}
+                {homeDayScore.net} 分 · 可用积分 {homeGlobal.availablePts}
+              </span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
 
-          <section>
-            <div className="flex items-center gap-2 mb-2">
-              <h2 className="text-xs font-bold tracking-wider">明日重点</h2>
-              <span className="text-[10px] tracking-[0.18em] text-[var(--paper-muted)] uppercase">Tomorrow</span>
-            </div>
-            {[0, 1, 2, 3].map((idx) => (
-              <div
-                key={idx}
-                className="grid grid-cols-[20px_1fr] gap-2 items-center py-1.5 border-b border-dashed border-[var(--paper-line)]"
-              >
-                <span className="font-mono-num text-[10px] text-[var(--paper-muted)]">{pad(idx + 1)}</span>
-                <input
-                  maxLength={60}
-                  value={daily.tomorrow[idx] || ''}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    updateDailySheet(t, (s) => {
-                      const next = [...s.tomorrow];
-                      next[idx] = val;
-                      return { ...s, tomorrow: next };
-                    });
-                  }}
-                  className="w-full bg-transparent text-xs focus:outline-none"
-                />
-              </div>
-            ))}
-          </section>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            {CORE_HABITS.map((habit) => {
+              const on = habit.isOn(homeScoreRec.routine);
+              return (
+                <button
+                  key={habit.id}
+                  type="button"
+                  onClick={() =>
+                    mutateScoreRecord(t, (rec) => {
+                      habit.toggle(rec.routine, !on);
+                    })
+                  }
+                  className={`rounded-md border px-3 py-2.5 text-left flex items-center gap-2.5 transition-colors ${
+                    on
+                      ? 'border-[var(--paper-accent)] bg-[var(--paper-accent-soft)] text-[var(--paper-ink)]'
+                      : 'border-dashed border-[var(--paper-line)] hover:border-[var(--paper-rule)] text-[var(--paper-ink)]'
+                  }`}
+                >
+                  <span
+                    className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                      on
+                        ? 'bg-[var(--paper-accent)] border-[var(--paper-accent)] text-white animate-check-pop'
+                        : 'border-[var(--paper-rule)]'
+                    }`}
+                  >
+                    {on && <Check className="w-2.5 h-2.5" />}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-xs font-semibold leading-tight truncate">{habit.label}</span>
+                    <span className="block text-[10px] text-[var(--paper-muted)] leading-tight truncate mt-0.5">
+                      {habit.sub}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
 
-          <section>
-            <div className="flex items-center gap-2 mb-2">
-              <h2 className="text-xs font-bold tracking-wider">状态</h2>
-              <span className="text-[10px] tracking-[0.18em] text-[var(--paper-muted)] uppercase">Mood</span>
-            </div>
-            {(
-              [
-                ['energy', '精力', '弱 → 强'],
-                ['focus', '专注', '散 → 聚'],
-              ] as const
-            ).map(([field, label, hint]) => (
-              <div key={field} className="grid grid-cols-[34px_auto_1fr] gap-2.5 items-center py-1.5">
-                <span className="text-[11px] font-semibold">{label}</span>
-                <div className="flex items-center gap-1.5">
-                  {[1, 2, 3, 4, 5].map((n) => (
+          {dueHygieneReminders.length > 0 && (
+            <div className="no-print mt-2.5 rounded-md border border-[var(--paper-accent)]/45 bg-[var(--paper-accent-soft)] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--paper-accent)]">
+                <BellRing className="w-3.5 h-3.5 shrink-0" />
+                <span>周期习惯自动提醒（已同步今日待办）</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {dueHygieneReminders.map(({ rule, info }) => (
+                  <div key={rule.field} className="inline-flex items-center gap-1.5 text-[11px]">
+                    <span className="text-[var(--paper-ink)]">
+                      {rule.label} · {info.gap !== null && info.gap > rule.penaltyAfterDays ? `已超 ${info.gap} 天` : '明日即扣分'}
+                    </span>
                     <button
-                      key={n}
                       type="button"
-                      aria-label={`${label} ${n} 分`}
                       onClick={() =>
-                        updateDailySheet(
-                          t,
-                          (s) => ({ ...s, [field]: s[field] === n ? 0 : n }),
-                          true,
-                        )
+                        mutateScoreRecord(t, (rec) => {
+                          rec.routine[rule.field] = true;
+                        })
                       }
-                      className={`w-3.5 h-3.5 rounded-full border transition-colors ${
-                        daily[field] >= n
-                          ? 'bg-[var(--paper-accent)] border-[var(--paper-accent)]'
-                          : 'border-[var(--paper-rule)]'
-                      }`}
-                    />
-                  ))}
-                </div>
-                <span className="text-[10px] text-[var(--paper-muted)] text-right">{hint}</span>
+                      className="px-2 py-0.5 rounded border border-[var(--paper-accent)] text-[10px] font-medium text-[var(--paper-accent)] hover:bg-[var(--paper-accent)] hover:text-white shrink-0 transition-colors"
+                    >
+                      完成
+                    </button>
+                  </div>
+                ))}
               </div>
-            ))}
-            <div className="grid grid-cols-[34px_1fr] gap-2.5 items-center py-1">
-              <span className="text-[11px] font-semibold">心情</span>
-              <input
-                maxLength={20}
-                placeholder="平静 / 充实"
-                value={daily.mood}
-                onChange={(e) => updateDailySheet(t, (s) => ({ ...s, mood: e.target.value }))}
-                className="w-full bg-transparent border-0 border-b border-dashed border-[var(--paper-line)] py-0.5 text-xs focus:outline-none"
-              />
             </div>
-            <div className="grid grid-cols-[34px_1fr] gap-2.5 items-center py-1">
-              <span className="text-[11px] font-semibold">感恩</span>
-              <input
-                maxLength={60}
-                placeholder="今天想谢谢的一件事"
-                value={daily.gratitude}
-                onChange={(e) => updateDailySheet(t, (s) => ({ ...s, gratitude: e.target.value }))}
-                className="w-full bg-transparent border-0 border-b border-dashed border-[var(--paper-line)] py-0.5 text-xs focus:outline-none"
-              />
-            </div>
-          </section>
+          )}
         </footer>
       </section>
 

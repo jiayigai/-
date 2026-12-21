@@ -211,6 +211,12 @@ export interface ScoreWeights {
   clean7: number;
   clean30: number;
   weeklyDiligence: number;
+  todoMany3: number;
+  todoMany5: number;
+  todoMany8: number;
+  todoAllDone: number;
+  todoOverdue3: number;
+  todoOverdue7: number;
   porn: number;
   stayUpLate1: number;
   stayUpLate2: number;
@@ -302,6 +308,10 @@ export interface ScoreBonus {
   clean7: boolean;
   clean30: boolean;
   weeklyDiligence: boolean;
+  todoDoneCount?: number;
+  todoAllDone?: boolean;
+  todoOverdue3Count?: number;
+  todoOverdue7Count?: number;
 }
 
 export interface ScorePenalty {

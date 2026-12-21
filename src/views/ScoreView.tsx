@@ -7,8 +7,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Flame,
   Gift,
   History,
+  ListChecks,
   Minus,
   Plus,
   RefreshCw,
@@ -35,11 +37,13 @@ import {
   calcAchievementProgress,
   calcDayScore,
   calcScoreGlobalStats,
+  calcTodoBonusFromRecord,
   DEFAULT_SCORE_WEIGHTS,
   downloadFile,
   emptyScoreRecord,
   evalFreqHygiene,
   evalSobrietyScore,
+  evalTodoBonusForDate,
   formatDate,
   FREQ_HYGIENE_RULES,
   getDailyScoreCommentary,
@@ -235,6 +239,7 @@ export const ScoreView: React.FC = () => {
     pendingSyncCount,
     syncNow,
     mutateScoreRecord,
+    syncTodoBonusForDate,
     updateScoreConfig,
     importHabitScoreJson,
     claimAchievement,
@@ -298,7 +303,10 @@ export const ScoreView: React.FC = () => {
     [hs.records, dateStr, hs.rules],
   );
 
-  const activeWeights = curRec.appliedWeights || hs.rules.weights;
+  const activeWeights = useMemo(
+    () => ({ ...DEFAULT_SCORE_WEIGHTS, ...(curRec.appliedWeights || hs.rules.weights) }),
+    [curRec.appliedWeights, hs.rules.weights],
+  );
 
   const snap = useMemo(
     () => calcDayScore(curRec, activeWeights, hs.rules, dateStr, hs.records),
@@ -311,6 +319,26 @@ export const ScoreView: React.FC = () => {
     () => evalFreqHygiene(dateStr, curRec, hs.records, activeWeights),
     [dateStr, curRec, hs.records, activeWeights],
   );
+
+  const liveTodoEval = useMemo(
+    () => evalTodoBonusForDate(dateStr, state.tasks, activeWeights),
+    [dateStr, state.tasks, activeWeights],
+  );
+
+  const recordedTodoBonus = useMemo(
+    () => calcTodoBonusFromRecord(curRec.bonus, activeWeights),
+    [curRec.bonus, activeWeights],
+  );
+
+  const todoBonusOutOfSync = useMemo(() => {
+    const bn = curRec.bonus;
+    return (
+      (Number(bn?.todoDoneCount) || 0) !== liveTodoEval.doneCount ||
+      Boolean(bn?.todoAllDone) !== liveTodoEval.isAllDone ||
+      (Number(bn?.todoOverdue3Count) || 0) !== liveTodoEval.overdue3Count ||
+      (Number(bn?.todoOverdue7Count) || 0) !== liveTodoEval.overdue7Count
+    );
+  }, [curRec.bonus, liveTodoEval]);
 
   const globalStats = useMemo(() => calcScoreGlobalStats(hs, dateStr), [hs, dateStr]);
 
@@ -636,7 +664,7 @@ export const ScoreView: React.FC = () => {
             {snap.net > 0 ? `+${snap.net}` : snap.net}
           </p>
           <p className="text-[11px] text-[var(--soft-ink)] mt-1 tabular-nums">
-            作息 {snap.routine} · 成长 {snap.growth} · 心理 {snap.mind} · 扣 -{snap.penalty}
+            作息 {snap.routine} · 成长 {snap.growth} · 心理 {snap.mind} · 加分 {snap.bonus} · 扣 -{snap.penalty}
           </p>
         </div>
 
@@ -774,10 +802,27 @@ export const ScoreView: React.FC = () => {
               </div>
             </div>
 
-            {/* Live daily commentary */}
-            <div className="flex items-center gap-2 pt-2 border-t border-[var(--line)] text-xs text-[var(--soft-ink)]">
-              <Sparkles className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
-              <span>{commentary}</span>
+            {/* Live daily commentary + Todo auto-bonus strip */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--line)] text-xs text-[var(--soft-ink)]">
+              <div className="flex items-center gap-2 min-w-0">
+                <Sparkles className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                <span className="truncate">{commentary}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDailySection('mind')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1 text-[11px] text-[var(--soft-ink)] hover:border-[var(--accent-secondary)] hover:text-[var(--ink)] transition-colors shrink-0 tabular-nums"
+              >
+                <ListChecks className="w-3.5 h-3.5 text-[var(--accent-secondary)] shrink-0" />
+                <span>
+                  待办自动加分：完成 {liveTodoEval.doneCount} 件
+                  {liveTodoEval.dueTotal > 0 ? ` · 完成率 ${liveTodoEval.completionRate}%` : ''}
+                  {liveTodoEval.overdueTasks.length > 0 ? ` · 斩拖延 ${liveTodoEval.overdueTasks.length} 件` : ''}
+                </span>
+                <span className="font-mono-num font-semibold text-[var(--accent-secondary)]">
+                  +{recordedTodoBonus.totalPts}
+                </span>
+              </button>
             </div>
           </div>
 
@@ -788,7 +833,7 @@ export const ScoreView: React.FC = () => {
                 [
                   ['routine', '作息', `+${snap.routine}`],
                   ['growth', '成长', `+${snap.growth}`],
-                  ['mind', '心理', `+${snap.mind + snap.bonus}`],
+                  ['mind', '心理与加分', `+${snap.mind + snap.bonus}`],
                   ['penalty', '扣分', `-${snap.penalty}`],
                 ] as Array<[DailySectionKey, string, string]>
               ).map(([key, label, scoreTxt]) => {
@@ -1207,15 +1252,167 @@ export const ScoreView: React.FC = () => {
             </section>
           )}
 
-          {/* Section 3: Mind & Declutter (Merged Meditation + Emotion Toggle) */}
+          {/* Section 3: Mind, Declutter & Positive Bonus */}
           {showSection('mind') && (
             <section className="rounded-xl border border-[var(--line)] bg-[var(--surface-strong)] p-4 space-y-3">
               <div className="flex items-center justify-between border-b border-[var(--line)] pb-2.5">
                 <div>
-                  <h2 className="font-serif-display text-base font-bold text-[var(--ink)]">心理觉察与断舍离</h2>
-                  <p className="text-[11px] text-[var(--muted)] mt-0.5">冥想仅计次数不限时长 · 情绪觉察与拆解一键打卡</p>
+                  <h2 className="font-serif-display text-base font-bold text-[var(--ink)]">心理觉察与额外加分</h2>
+                  <p className="text-[11px] text-[var(--muted)] mt-0.5">待办执行自动加分 · 戒色正反馈 · 冥想与情绪觉察</p>
                 </div>
-                <span className="font-mono-num text-sm font-semibold text-[var(--accent-secondary)]">+{snap.mind}</span>
+                <span className="font-mono-num text-sm font-semibold text-[var(--accent-secondary)] tabular-nums">
+                  +{snap.mind + snap.bonus}
+                </span>
+              </div>
+
+              {/* Auto Todo Execution Bonus Card */}
+              <div className="rounded-xl border border-[var(--accent-secondary)]/35 bg-[var(--accent-secondary)]/6 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <ListChecks className="w-4 h-4 text-[var(--accent-secondary)] shrink-0" />
+                    <div>
+                      <h3 className="text-xs font-semibold text-[var(--ink)]">待办执行自动加分（完成待办实时同步）</h3>
+                      <p className="text-[11px] text-[var(--muted)]">
+                        完成得多、今日全清 100%、攻克久拖待办，都会自动计入当日习惯分
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {todoBonusOutOfSync && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const res = syncTodoBonusForDate(dateStr);
+                          toast(res.changed ? `已同步 ${dateStr} 待办加分（+${res.nextTotal} 分）` : '当日待办加分已是最新');
+                        }}
+                        className="px-2.5 py-1 rounded-md border border-[var(--accent-secondary)]/50 bg-[var(--surface-strong)] text-[11px] font-medium text-[var(--accent-secondary)] hover:bg-[var(--surface-subtle)]"
+                      >
+                        同步该日待办
+                      </button>
+                    )}
+                    <span className="font-mono-num text-sm font-bold text-[var(--accent-secondary)]">
+                      +{recordedTodoBonus.totalPts}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                  {/* 1. High Volume Bonus */}
+                  <div
+                    className={`rounded-lg border p-2.5 space-y-1.5 ${
+                      liveTodoEval.volumePts > 0
+                        ? 'border-[var(--accent-secondary)]/50 bg-[var(--surface-strong)]'
+                        : 'border-[var(--line)] bg-[var(--surface)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-medium text-[var(--ink)]">待办多做阶梯奖</span>
+                      <span className="font-mono-num text-xs font-semibold text-[var(--accent-secondary)]">
+                        +{liveTodoEval.volumePts}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[var(--soft-ink)] tabular-nums">
+                      当日已完成 <span className="font-mono-num font-semibold text-[var(--ink)]">{liveTodoEval.doneCount}</span> 件 · {liveTodoEval.volumeTierLabel}
+                    </p>
+                    <div className="flex items-center gap-1 pt-0.5 text-[10px] font-mono-num">
+                      {(
+                        [
+                          [3, activeWeights.todoMany3],
+                          [5, activeWeights.todoMany5],
+                          [8, activeWeights.todoMany8],
+                        ] as const
+                      ).map(([need, pts]) => {
+                        const hit = liveTodoEval.doneCount >= need;
+                        return (
+                          <span
+                            key={need}
+                            className={`px-1.5 py-0.5 rounded border ${
+                              hit
+                                ? 'border-[var(--accent-secondary)] bg-[var(--accent-secondary)]/12 text-[var(--accent-secondary)] font-semibold'
+                                : 'border-[var(--line)] text-[var(--muted)]'
+                            }`}
+                          >
+                            ≥{need}件 +{pts}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* 2. 100% Completion Bonus */}
+                  <div
+                    className={`rounded-lg border p-2.5 space-y-1.5 ${
+                      liveTodoEval.isAllDone
+                        ? 'border-[var(--accent-secondary)]/50 bg-[var(--surface-strong)]'
+                        : 'border-[var(--line)] bg-[var(--surface)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-medium text-[var(--ink)]">今日待办 100% 全清</span>
+                      <span className="font-mono-num text-xs font-semibold text-[var(--accent-secondary)]">
+                        {liveTodoEval.isAllDone ? `+${liveTodoEval.allDonePts}` : `+${activeWeights.todoAllDone}`}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[var(--soft-ink)] tabular-nums">
+                      {liveTodoEval.dueTotal > 0
+                        ? `完成率 ${liveTodoEval.completionRate}%（${liveTodoEval.dueDone} / ${liveTodoEval.dueTotal}）${
+                            liveTodoEval.isAllDone ? ' · 已全清！' : ''
+                          }`
+                        : '当日暂无到期安排的待办'}
+                    </p>
+                    <div className="h-1.5 w-full rounded-full bg-[var(--surface-subtle)] overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all"
+                        style={{
+                          width: `${liveTodoEval.completionRate}%`,
+                          backgroundColor: liveTodoEval.isAllDone ? 'var(--accent-secondary)' : 'var(--accent)',
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 3. Long-Overdue / Procrastination-Breaker Bonus */}
+                  <div
+                    className={`rounded-lg border p-2.5 space-y-1.5 ${
+                      liveTodoEval.overduePts > 0
+                        ? 'border-[var(--accent)]/55 bg-[var(--surface-strong)]'
+                        : 'border-[var(--line)] bg-[var(--surface)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--ink)]">
+                        <Flame className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                        <span>斩杀久拖待办</span>
+                      </span>
+                      <span className="font-mono-num text-xs font-semibold text-[var(--accent-secondary)]">
+                        +{liveTodoEval.overduePts}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[var(--soft-ink)] tabular-nums">
+                      拖延 3–6 天 +{activeWeights.todoOverdue3}/件 · 7 天+ +{activeWeights.todoOverdue7}/件
+                    </p>
+                    <p className="text-[11px] text-[var(--muted)] tabular-nums">
+                      {liveTodoEval.overdueTasks.length > 0
+                        ? `当日攻克 ${liveTodoEval.overdueTasks.length} 件久拖任务`
+                        : '干掉积压 ≥3 天的待办自动触发额外加分'}
+                    </p>
+                  </div>
+                </div>
+
+                {liveTodoEval.overdueTasks.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1 border-t border-[var(--line)]">
+                    {liveTodoEval.overdueTasks.map((item) => (
+                      <span
+                        key={item.id}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--accent)]/35 bg-[var(--surface-strong)] text-[11px] text-[var(--ink)]"
+                      >
+                        <span className="truncate max-w-[180px]">{item.title}</span>
+                        <span className="text-[var(--muted)] tabular-nums">拖延{item.dragDays}天</span>
+                        <span className="font-mono-num font-semibold text-[var(--accent-secondary)]">+{item.pts}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
@@ -2031,6 +2228,12 @@ export const ScoreView: React.FC = () => {
                   ['emotionCheck', '情绪觉察拆解'],
                   ['cleanDay', '戒色每日坚持'],
                   ['cleanComeback', '连续破戒重启奖'],
+                  ['todoMany3', '待办完成 ≥3 件'],
+                  ['todoMany5', '待办完成 ≥5 件'],
+                  ['todoMany8', '待办完成 ≥8 件'],
+                  ['todoAllDone', '今日待办 100% 完成'],
+                  ['todoOverdue3', '完成拖延 3–6 天待办'],
+                  ['todoOverdue7', '完成拖延 7 天+ 待办'],
                   ['porn', '破戒扣分'],
                   ['stayUpLate1', '轻度熬夜'],
                   ['stayUpLate2', '严重熬夜'],
