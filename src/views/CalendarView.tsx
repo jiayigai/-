@@ -101,6 +101,23 @@ export const CalendarView: React.FC = () => {
   }, [year, month]);
 
   const activeTasks = useMemo(() => state.tasks.filter((t) => !t.deleted), [state.tasks]);
+  const eventIdSet = useMemo(() => new Set(state.events.map((e) => e.id)), [state.events]);
+  const eventLinkedTaskMap = useMemo(() => {
+    const map = new Map<string, TaskItem>();
+    for (const task of state.tasks) {
+      if (task.recurrenceSourceId?.startsWith('ev_')) {
+        map.set(task.recurrenceSourceId.slice(3), task);
+      }
+    }
+    return map;
+  }, [state.tasks]);
+  const standaloneActiveTasks = useMemo(
+    () =>
+      activeTasks.filter(
+        (t) => !(t.recurrenceSourceId?.startsWith('ev_') && eventIdSet.has(t.recurrenceSourceId.slice(3))),
+      ),
+    [activeTasks, eventIdSet],
+  );
 
   const selectedEvents = useMemo(
     () =>
@@ -111,10 +128,10 @@ export const CalendarView: React.FC = () => {
   );
   const selectedTasks = useMemo(
     () =>
-      activeTasks
+      standaloneActiveTasks
         .filter((t) => t.due === selectedDate)
         .sort((a, b) => (a.time || '').localeCompare(b.time || '')),
-    [activeTasks, selectedDate],
+    [standaloneActiveTasks, selectedDate],
   );
   const selectedLongPlans = useMemo(
     () => state.longPlans.filter((p) => planCovers(p, selectedDate)),
@@ -337,7 +354,7 @@ export const CalendarView: React.FC = () => {
               const isSel = dateStr === selectedDate;
               const dayEvents = state.events.filter((e) => e.date === dateStr);
               const dayPlans = state.longPlans.filter((p) => planCovers(p, dateStr));
-              const dayTasks = activeTasks.filter((t) => t.due === dateStr);
+              const dayTasks = standaloneActiveTasks.filter((t) => t.due === dateStr);
 
               const dayRoutines: Array<{
                 plan: LongPlan;
@@ -686,56 +703,78 @@ export const CalendarView: React.FC = () => {
               <p className="text-xs text-[var(--muted)]">这一天还没有日程。</p>
             ) : (
               <div className="space-y-2">
-                {selectedEvents.map((ev) => (
-                  <div
-                    key={ev.id}
-                    className="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3"
-                  >
-                    <div className="flex items-center gap-2">
-                      <strong className="flex-1 text-xs font-semibold text-[var(--ink)]">
-                        {ev.title}
-                      </strong>
-                      <button
-                        type="button"
-                        onClick={() => setEditingEvent(ev)}
-                        className="text-[var(--muted)] hover:text-[var(--ink)] p-1"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
-                      {confirmDeleteEventId === ev.id ? (
+                {selectedEvents.map((ev) => {
+                  const linkedTask = eventLinkedTaskMap.get(ev.id);
+                  const isDone = Boolean(linkedTask?.done);
+                  return (
+                    <div
+                      key={ev.id}
+                      className="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3"
+                    >
+                      <div className="flex items-center gap-2">
+                        {linkedTask && (
+                          <button
+                            type="button"
+                            onClick={() => toggleTask(linkedTask.id)}
+                            title={isDone ? '标记为未完成（同步待办）' : '标记为已完成（同步待办）'}
+                            className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
+                              isDone
+                                ? 'bg-[var(--accent-secondary)] border-[var(--accent-secondary)] text-white'
+                                : 'border-[var(--line-strong)] hover:border-[var(--accent)]'
+                            }`}
+                          >
+                            {isDone && <Check className="w-2.5 h-2.5" />}
+                          </button>
+                        )}
+                        <strong
+                          className={`flex-1 text-xs font-semibold ${
+                            isDone ? 'line-through text-[var(--muted)]' : 'text-[var(--ink)]'
+                          }`}
+                        >
+                          {ev.title}
+                        </strong>
                         <button
                           type="button"
-                          onClick={() => {
-                            deleteEvent(ev.id);
-                            setConfirmDeleteEventId(null);
-                          }}
-                          onBlur={() => setConfirmDeleteEventId(null)}
-                          className="px-1.5 py-0.5 rounded bg-[var(--danger)] text-white text-[10px] font-medium"
+                          onClick={() => setEditingEvent(ev)}
+                          className="text-[var(--muted)] hover:text-[var(--ink)] p-1"
                         >
-                          确认删
+                          <Edit3 className="w-3.5 h-3.5" />
                         </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteEventId(ev.id)}
-                          className="text-[var(--muted)] hover:text-[var(--danger)] p-1"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                        {confirmDeleteEventId === ev.id ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              deleteEvent(ev.id);
+                              setConfirmDeleteEventId(null);
+                            }}
+                            onBlur={() => setConfirmDeleteEventId(null)}
+                            className="px-1.5 py-0.5 rounded bg-[var(--danger)] text-white text-[10px] font-medium"
+                          >
+                            确认删
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteEventId(ev.id)}
+                            className="text-[var(--muted)] hover:text-[var(--danger)] p-1"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-[var(--muted)] mt-1 font-mono-num">
+                        {ev.start && ev.end
+                          ? `${ev.start} – ${ev.end}`
+                          : ev.start
+                            ? ev.start
+                            : ev.end
+                              ? `截止 ${ev.end}`
+                              : '全天'}
+                        {ev.note ? ` · ${ev.note}` : ''}
+                      </p>
                     </div>
-                    <p className="text-[11px] text-[var(--muted)] mt-1 font-mono-num">
-                      {ev.start && ev.end
-                        ? `${ev.start} – ${ev.end}`
-                        : ev.start
-                          ? ev.start
-                          : ev.end
-                            ? `截止 ${ev.end}`
-                            : '全天'}
-                      {ev.note ? ` · ${ev.note}` : ''}
-                    </p>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>

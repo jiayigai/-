@@ -551,6 +551,11 @@ export function createMarketService(baseDataDir: string) {
     addInd('红利低波100', '930955', '中证官网', k930955);
     addInd('国证自由现金流', '980092', '腾讯/国证', k980092);
 
+    const hasAnyData = dayQuotes.length > 0 || morningQuotes.length > 0 || Object.keys(indicators).length > 0;
+    if (!hasAnyData && quotesCache?.payload) {
+      return { ...quotesCache.payload, fromCache: true };
+    }
+
     const payload: MarketQuotesPayload = {
       fetchedAt: formatBeijingTimestamp(),
       fromCache: false,
@@ -564,7 +569,9 @@ export function createMarketService(baseDataDir: string) {
       },
     };
 
-    quotesCache = { expiresAt: Date.now() + CACHE_TTL_MS, payload };
+    if (hasAnyData) {
+      quotesCache = { expiresAt: Date.now() + CACHE_TTL_MS, payload };
+    }
     return payload;
   };
 

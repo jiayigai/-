@@ -27,7 +27,7 @@ import {
   type TeamPositionState,
 } from '../types/market';
 import { downloadFile } from '../utils/defaults';
-import { buildApiUrl } from '../utils/serverEndpoint';
+import { buildApiUrl, fetchApiWithFallback } from '../utils/serverEndpoint';
 
 const LOCAL_TEAM_KEY = 'shiguang-market-team-v1';
 const LOCAL_PORTFOLIO_KEY = 'shiguang-market-portfolio-v1';
@@ -187,10 +187,14 @@ export const MarketWatchView: React.FC = () => {
     setLoadingQuotes(true);
     setQuotesError(null);
     try {
-      const res = await fetch(buildApiUrl(`/api/market/quotes${force ? '?refresh=1' : ''}`), { cache: 'no-store' });
-      const data = (await res.json()) as MarketQuotesPayload & { ok?: boolean; error?: string };
+      const res = await fetchApiWithFallback(
+        `/api/market/quotes${force ? '?refresh=1' : ''}`,
+        { cache: 'no-store' },
+        { preferSameOrigin: true, timeoutMs: 25_000 },
+      );
+      const data = (await res.json().catch(() => ({}))) as MarketQuotesPayload & { ok?: boolean; error?: string };
       if (!res.ok || !data.ok) {
-        throw new Error(data.error || '拉取实时行情失败');
+        throw new Error(data.error || `拉取实时行情失败 (${res.status})`);
       }
       setQuotes(data);
       try {

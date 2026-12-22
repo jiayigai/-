@@ -60,6 +60,7 @@ import {
   blankState,
   calcDayScore,
   calcTodoBonusFromRecord,
+  createFootCareLongPlan,
   DEFAULT_SCORE_REWARDS,
   DEFAULT_SCORE_WEIGHTS,
   defaultShoppingList,
@@ -493,6 +494,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const dirtyDocsRef = useRef<Set<string>>(loadPersistedDirtyDocs());
   const hygieneSyncedDayRef = useRef<string>('');
   const routineSyncedKeyRef = useRef<string>('');
+  const eventSyncedKeyRef = useRef<string>('');
 
   const updatePendingBadge = useCallback(() => {
     setPendingSyncCount(dirtyDocsRef.current.size);
@@ -3359,13 +3361,87 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [commitLocalState, persistTask],
   );
 
+  const buildSyncedEventTask = useCallback((ev: CalendarEvent, existing?: TaskItem): TaskItem => {
+    const srcKey = `ev_${ev.id}`;
+    const detId = sanitizeDocId(`evtask_${ev.id}`, 120);
+    const timeLabel =
+      ev.start && ev.end
+        ? `日程时间：${ev.start}–${ev.end}`
+        : ev.start
+          ? `日程时间：${ev.start}`
+          : ev.end
+            ? `日程截止：${ev.end}`
+            : '全天日程';
+    const composedNote = ev.note ? `${timeLabel} · ${ev.note}` : timeLabel;
+    const prevTags = existing?.tags || [];
+    const mergedTags = prevTags.includes('日程') ? prevTags : ['日程', ...prevTags];
+    if (existing) {
+      return {
+        ...existing,
+        title: ev.title,
+        note: composedNote,
+        due: ev.date,
+        time: ev.start || ev.end || '',
+        tags: mergedTags,
+        recurrenceSourceId: srcKey,
+        recurrenceDate: ev.date,
+      };
+    }
+    return {
+      id: detId,
+      title: ev.title,
+      note: composedNote,
+      due: ev.date,
+      time: ev.start || ev.end || '',
+      priority: 'medium',
+      tags: ['日程'],
+      repeat: 'none',
+      quadrant: 'q2',
+      done: false,
+      completedAt: null,
+      createdAt: new Date().toISOString(),
+      deleted: false,
+      deletedAt: null,
+      subtasks: [],
+      focusMinutes: 0,
+      recurrenceSourceId: srcKey,
+      recurrenceDate: ev.date,
+    };
+  }, []);
+
   const saveEvent = useCallback(
     (ev: CalendarEvent) => {
+      let syncedTaskId: string | null = null;
+      const srcKey = `ev_${ev.id}`;
+      const detId = sanitizeDocId(`evtask_${ev.id}`, 120);
+      const normTitle = ev.title.trim().toLowerCase();
+
       commitLocalState((prev) => {
         const exists = prev.events.some((e) => e.id === ev.id);
         const nextEvents = exists ? prev.events.map((e) => (e.id === ev.id ? ev : e)) : [...prev.events, ev];
-        return { ...prev, events: nextEvents, meta: { updatedAt: new Date().toISOString() } };
+
+        const linkedIdx = prev.tasks.findIndex((t) => t.id === detId || t.recurrenceSourceId === srcKey);
+        let nextTasks = prev.tasks;
+        if (linkedIdx !== -1) {
+          const updatedTask = buildSyncedEventTask(ev, prev.tasks[linkedIdx]);
+          syncedTaskId = updatedTask.id;
+          nextTasks = prev.tasks.map((t, idx) => (idx === linkedIdx ? updatedTask : t));
+        } else {
+          const dupActive = prev.tasks.some(
+            (t) => !t.deleted && t.due === ev.date && t.title.trim().toLowerCase() === normTitle,
+          );
+          if (!dupActive) {
+            const createdTask = buildSyncedEventTask(ev);
+            syncedTaskId = createdTask.id;
+            nextTasks = [createdTask, ...prev.tasks];
+          }
+        }
+
+        return { ...prev, events: nextEvents, tasks: nextTasks, meta: { updatedAt: new Date().toISOString() } };
       });
+      if (syncedTaskId) {
+        persistTask(syncedTaskId);
+      }
       const u = userRef.current;
       if (u) {
         enqueueDocSync(
@@ -3381,23 +3457,41 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           0,
         );
       }
-      toast('日程已保存');
+      toast(syncedTaskId ? '日程已保存并同步至待办' : '日程已保存');
     },
-    [commitLocalState, enqueueDocSync, toast],
+    [buildSyncedEventTask, commitLocalState, enqueueDocSync, persistTask, toast],
   );
 
   const deleteEvent = useCallback(
     (id: string) => {
-      commitLocalState((prev) => ({
-        ...prev,
-        events: prev.events.filter((e) => e.id !== id),
-        meta: { updatedAt: new Date().toISOString() },
-      }));
+      let removedTaskId: string | null = null;
+      const srcKey = `ev_${id}`;
+      const detId = sanitizeDocId(`evtask_${id}`, 120);
+      const nowIso = new Date().toISOString();
+
+      commitLocalState((prev) => {
+        const nextTasks = prev.tasks.map((t) => {
+          if (!t.deleted && (t.id === detId || t.recurrenceSourceId === srcKey)) {
+            removedTaskId = t.id;
+            return { ...t, deleted: true, deletedAt: nowIso };
+          }
+          return t;
+        });
+        return {
+          ...prev,
+          events: prev.events.filter((e) => e.id !== id),
+          tasks: nextTasks,
+          meta: { updatedAt: nowIso },
+        };
+      });
+      if (removedTaskId) {
+        persistTask(removedTaskId);
+      }
       const u = userRef.current;
       if (u) void deleteDocSafe(`events/${id}`, ['users', u.uid, 'events', id]);
       toast('日程已删除');
     },
-    [commitLocalState, deleteDocSafe, toast],
+    [commitLocalState, deleteDocSafe, persistTask, toast],
   );
 
   const saveLongPlan = useCallback(
@@ -3572,6 +3666,45 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [commitLocalState, enqueueDocSync, persistTask, triggerPet],
   );
 
+  // One-time auto-write of the 足部护理 long plan for existing users (preserves existing logs, never re-adds if deleted later)
+  useEffect(() => {
+    if (!authReady || cloudMergePrompt) return;
+    if (user && !cloudReady && isOnline && syncStatus !== 'error') return;
+    const SENTINEL_KEY = 'shiguang-footcare-plan-v2';
+    try {
+      if (localStorage.getItem(SENTINEL_KEY) === '1') return;
+      localStorage.setItem(SENTINEL_KEY, '1');
+    } catch {
+      return;
+    }
+
+    const template = createFootCareLongPlan(currentDay);
+    const existing = stateRef.current.longPlans.find(
+      (p) =>
+        p.id === template.id ||
+        p.title.trim() === '足部护理' ||
+        p.title.trim() === '脚臭改善护理周期',
+    );
+
+    if (!existing) {
+      saveLongPlan(template);
+      return;
+    }
+
+    const existingLogsByTitle = new Map((existing.routines || []).map((r) => [r.title.trim(), r.logs || []]));
+    const nextRoutines = (template.routines || []).map((rt) => ({
+      ...rt,
+      logs: existingLogsByTitle.get(rt.title.trim()) || [],
+    }));
+    saveLongPlan({
+      ...existing,
+      title: '足部护理',
+      note: template.note,
+      end: existing.end < currentDay ? template.end : existing.end,
+      routines: nextRoutines,
+    });
+  }, [authReady, user, cloudReady, cloudMergePrompt, isOnline, syncStatus, currentDay, saveLongPlan]);
+
   // Automatic Long-Term Plan Multi-Frequency Routine -> Today's To-do (reactive across mobile/web & midnight)
   useEffect(() => {
     if (!authReady) return;
@@ -3633,6 +3766,37 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       toast(`长期计划今日项已同步至待办（${createdTitles.length} 项）`);
     }
   }, [authReady, user, cloudReady, cloudMergePrompt, isOnline, syncStatus, currentDay, state.longPlans, saveTask, toast]);
+
+  // Automatic Calendar Events (today & upcoming) -> To-Do sync
+  useEffect(() => {
+    if (!authReady) return;
+    if (cloudMergePrompt) return;
+    if (user && !cloudReady && isOnline && syncStatus !== 'error') return;
+
+    const t = currentDay;
+    const upcomingEvents = state.events.filter((ev) => ev.date >= t);
+    if (upcomingEvents.length === 0) return;
+
+    const fingerprint = `${t}|${cloudReady ? 1 : 0}|${upcomingEvents
+      .map((ev) => `${ev.id}:${ev.date}:${ev.start}:${ev.end}:${ev.title}`)
+      .join(';')}`;
+    if (eventSyncedKeyRef.current === fingerprint) return;
+    eventSyncedKeyRef.current = fingerprint;
+
+    upcomingEvents.forEach((ev) => {
+      const srcKey = `ev_${ev.id}`;
+      const detId = sanitizeDocId(`evtask_${ev.id}`, 120);
+      const normTitle = ev.title.trim().toLowerCase();
+      const exists = stateRef.current.tasks.some(
+        (task) =>
+          task.id === detId ||
+          task.recurrenceSourceId === srcKey ||
+          (!task.deleted && task.due === ev.date && task.title.trim().toLowerCase() === normTitle),
+      );
+      if (exists) return;
+      saveTask(buildSyncedEventTask(ev));
+    });
+  }, [authReady, user, cloudReady, cloudMergePrompt, isOnline, syncStatus, currentDay, state.events, buildSyncedEventTask, saveTask]);
 
   // Automatic Hygiene Overdue Reminder -> Today's To-do (reactive across mobile/web & midnight, deterministic IDs)
   useEffect(() => {

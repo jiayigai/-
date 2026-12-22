@@ -22,7 +22,11 @@ try {
       localCache: persistentLocalCache({
         tabManager: persistentMultipleTabManager(),
       }),
-      experimentalAutoDetectLongPolling: true,
+      experimentalForceLongPolling: true,
+      experimentalLongPollingOptions: {
+        timeoutSeconds: 15,
+      },
+      ignoreUndefinedProperties: true,
     },
     firebaseConfig.firestoreDatabaseId,
   );
@@ -32,7 +36,11 @@ try {
       app,
       {
         localCache: memoryLocalCache(),
-        experimentalAutoDetectLongPolling: true,
+        experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: {
+          timeoutSeconds: 15,
+        },
+        ignoreUndefinedProperties: true,
       },
       firebaseConfig.firestoreDatabaseId,
     );

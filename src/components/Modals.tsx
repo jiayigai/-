@@ -378,7 +378,7 @@ export const EventModal: React.FC<EventModalProps> = ({ initial, defaultDate, on
             />
           </div>
           <p className="sm:col-span-2 -mt-1.5 text-[11px] text-[var(--muted)]">
-            默认不填时间（全天），可只选开始时间或截止时间，点击即可直接设置。
+            默认不填时间（全天），可只选开始时间或截止时间；保存后会自动同步到对应日期的待办事项。
           </p>
           <div className="sm:col-span-2">
             <label className="block text-xs text-[var(--soft-ink)] mb-1.5">色系标记</label>

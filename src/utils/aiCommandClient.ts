@@ -8,7 +8,7 @@ import type {
   WorkbenchState,
 } from '../types/workbench';
 import { SHOPPING_CATS, today, uid, weekday } from './defaults';
-import { buildApiUrl } from './serverEndpoint';
+import { fetchApiWithFallback } from './serverEndpoint';
 
 export interface AttachedImage {
   id: string;
@@ -199,21 +199,25 @@ export async function sendWorkbenchAiCommand(params: {
   state: WorkbenchState;
   authHeaders: Record<string, string>;
 }): Promise<AiCommandResponse> {
-  const res = await fetch(buildApiUrl('/api/ai/workbench-command'), {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...params.authHeaders,
+  const res = await fetchApiWithFallback(
+    '/api/ai/workbench-command',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...params.authHeaders,
+      },
+      body: JSON.stringify({
+        text: params.text.trim(),
+        images: params.images.map((img) => ({
+          mimeType: img.mimeType,
+          data: img.data,
+        })),
+        context: buildContextSummary(params.state),
+      }),
     },
-    body: JSON.stringify({
-      text: params.text.trim(),
-      images: params.images.map((img) => ({
-        mimeType: img.mimeType,
-        data: img.data,
-      })),
-      context: buildContextSummary(params.state),
-    }),
-  });
+    { preferSameOrigin: true, timeoutMs: 50_000 },
+  );
 
   const payload = (await res.json().catch(() => ({}))) as {
     ok?: boolean;

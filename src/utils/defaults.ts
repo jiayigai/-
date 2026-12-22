@@ -1446,22 +1446,31 @@ export function evalLongPlanRoutine(routine: LongPlanRoutine, dateStr = today())
 
 export function createFootCarePreset(startDate = today()): Omit<LongPlan, 'id'> {
   return {
-    title: '脚臭改善护理周期',
+    title: '足部护理',
     start: startDate,
-    end: addDays(startDate, 59),
+    end: addDays(startDate, 364),
     color: 'sage',
-    note: '坚持 1–2 个月系统性抑菌除味护理，高频基础清洁 + 周期深度泡脚与鞋履轮换。',
+    note: '每日洗脚涂止汗剂与除臭喷雾，两天换鞋、每周换洗鞋垫与泡脚两次、两周洗一次鞋，保持足部清爽无异味。',
     milestones: [
-      { id: `ms_${uid()}`, title: '第 2 周评估：日常异味明显减轻', done: false },
-      { id: `ms_${uid()}`, title: '第 4 周评估：运动出汗后保持清爽', done: false },
-      { id: `ms_${uid()}`, title: '第 8 周巩固：建立稳定换鞋与洗护习惯', done: false },
+      { id: 'ms_foot_w2', title: '第 2 周评估：日常异味明显减轻', done: false },
+      { id: 'ms_foot_w4', title: '第 4 周评估：运动出汗后保持清爽', done: false },
+      { id: 'ms_foot_w8', title: '第 8 周巩固：稳定养成换鞋与足部护理习惯', done: false },
     ],
     routines: [
-      { id: `rt_${uid()}`, title: '硫磺皂认真洗脚', cadence: 'daily', logs: [], syncToTodo: true },
-      { id: `rt_${uid()}`, title: '洗完脚擦干并涂止汗剂', cadence: 'daily', logs: [], syncToTodo: true },
-      { id: `rt_${uid()}`, title: '茶叶水泡脚 15 分钟', cadence: 'weekly_n', targetCount: 3, logs: [], syncToTodo: true },
-      { id: `rt_${uid()}`, title: '换一双鞋子并清洗鞋垫', cadence: 'every_n_days', intervalDays: 3, logs: [], syncToTodo: true },
+      { id: 'rt_foot_wash_antiperspirant', title: '每日洗脚，涂止汗剂', cadence: 'daily', logs: [], syncToTodo: true },
+      { id: 'rt_foot_swap_shoes', title: '两天换一次鞋', cadence: 'every_n_days', intervalDays: 2, logs: [], syncToTodo: true },
+      { id: 'rt_foot_deodorant', title: '每天除臭喷雾', cadence: 'daily', logs: [], syncToTodo: true },
+      { id: 'rt_foot_wash_insoles', title: '一周换洗一次鞋垫', cadence: 'weekly_n', targetCount: 1, logs: [], syncToTodo: true },
+      { id: 'rt_foot_soak', title: '一周泡两次脚', cadence: 'weekly_n', targetCount: 2, logs: [], syncToTodo: true },
+      { id: 'rt_foot_wash_shoes', title: '两周洗一次鞋', cadence: 'every_n_days', intervalDays: 14, logs: [], syncToTodo: true },
     ],
+  };
+}
+
+export function createFootCareLongPlan(startDate = today()): LongPlan {
+  return {
+    id: 'lp_foot_care',
+    ...createFootCarePreset(startDate),
   };
 }
 
@@ -1473,7 +1482,7 @@ export function seedState(): WorkbenchState {
     tasks: [],
     plans: {},
     events: [],
-    longPlans: [],
+    longPlans: [createFootCareLongPlan(t)],
     weeklyGoals: { [weekStartOf(t)]: '' },
     daily: {},
     memos: [],

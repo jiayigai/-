@@ -1732,15 +1732,8 @@ async function startServer() {
       return;
     }
 
-    // When deployed on a passphrase-protected self-hosted server, require Bearer auth
-    const authInfo = await getAuthStatus();
-    if (authInfo.configured) {
-      const token = extractBearerToken(req);
-      if (!verifySessionToken(token, 'workbench-owner')) {
-        res.status(401).json({ error: '请先在「同步设置」中连接自有服务器同步口令后再使用 AI 指令' });
-        return;
-      }
-    }
+    // Stateless AI parsing endpoint (does not read or write server-side user data);
+    // protected by per-IP rate limiting above so AI Studio, Firebase, and local users can use image recognition directly.
 
     try {
       const result = await runWorkbenchAiCommand(req.body);

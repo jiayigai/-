@@ -1,0 +1,174 @@
+name: Auto Deploy to ECS Server
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-ecs
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check deployment secrets
+        id: check
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          SERVER_PASSWORD: ${{ secrets.SERVER_PASSWORD }}
+        run: |
+          if [ -z "$SERVER_HOST" ] || { [ -z "$SERVER_SSH_KEY" ] && [ -z "$SERVER_PASSWORD" ]; }; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "尚未配置 SERVER_HOST 或登录凭据（SERVER_PASSWORD / SERVER_SSH_KEY），跳过自动部署。"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.check.outputs.ready == 'true'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Setup Node.js 22
+        if: steps.check.outputs.ready == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies & build frontend
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          npm run build
+
+      - name: Detect whether backend files changed
+        if: steps.check.outputs.ready == 'true'
+        id: changes
+        run: |
+          if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            CHANGED=$(git diff --name-only HEAD~1 HEAD)
+            echo "Changed files:"
+            echo "$CHANGED"
+            if echo "$CHANGED" | grep -Eq '^(server\.ts|server/|package\.json|package-lock\.json|src/utils/obsidianMarkdown\.ts)'; then
+              echo "backend_changed=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "backend_changed=false" >> "$GITHUB_OUTPUT"
+            fi
+            if echo "$CHANGED" | grep -Eq '^(package\.json|package-lock\.json)$'; then
+              echo "deps_changed=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "deps_changed=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "backend_changed=true" >> "$GITHUB_OUTPUT"
+            echo "deps_changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Prepare SSH transport
+        if: steps.check.outputs.ready == 'true'
+        env:
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          SERVER_PASSWORD: ${{ secrets.SERVER_PASSWORD }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          if [ -n "$SERVER_SSH_KEY" ]; then
+            printf '%s\n' "$SERVER_SSH_KEY" > ~/.ssh/deploy_key
+            chmod 600 ~/.ssh/deploy_key
+            echo "SSH_MODE=key" >> "$GITHUB_ENV"
+          else
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq sshpass
+            echo "SSH_MODE=password" >> "$GITHUB_ENV"
+          fi
+
+      - name: Sync pre-built dist and update server
+        if: steps.check.outputs.ready == 'true'
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER || 'admin' }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT || '22' }}
+          SERVER_PATH: ${{ secrets.SERVER_PATH }}
+          SERVER_PASSWORD: ${{ secrets.SERVER_PASSWORD }}
+          SERVER_RESTART_CMD: ${{ secrets.SERVER_RESTART_CMD }}
+          BACKEND_CHANGED: ${{ steps.changes.outputs.backend_changed }}
+          DEPS_CHANGED: ${{ steps.changes.outputs.deps_changed }}
+        run: |
+          SSH_OPTS="-p ${SERVER_PORT} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=15"
+          run_ssh() {
+            if [ "$SSH_MODE" = "key" ]; then
+              ssh $SSH_OPTS -i ~/.ssh/deploy_key "${SERVER_USER}@${SERVER_HOST}" "$@"
+            else
+              sshpass -e ssh $SSH_OPTS "${SERVER_USER}@${SERVER_HOST}" "$@"
+            fi
+          }
+          run_rsync() {
+            if [ "$SSH_MODE" = "key" ]; then
+              rsync -az --delete -e "ssh $SSH_OPTS -i ~/.ssh/deploy_key" "$@"
+            else
+              sshpass -e rsync -az --delete -e "ssh $SSH_OPTS" "$@"
+            fi
+          }
+          export SSHPASS="$SERVER_PASSWORD"
+
+          # Auto-detect project path if SERVER_PATH secret was omitted
+          REMOTE_DIR=$(run_ssh "if [ -n '${SERVER_PATH}' ] && [ -d '${SERVER_PATH}' ]; then echo '${SERVER_PATH}'; elif [ -d \"\$HOME/shiguang\" ]; then echo \"\$HOME/shiguang\"; elif [ -d '/www/wwwroot/shiguang' ]; then echo '/www/wwwroot/shiguang'; else echo ''; fi")
+          if [ -z "$REMOTE_DIR" ]; then
+            echo "未在服务器上找到 shiguang 项目目录，请在 GitHub Secrets 中设置 SERVER_PATH。"
+            exit 1
+          fi
+          echo "Target remote directory: $REMOTE_DIR"
+
+          # 1. Upload freshly built dist/ from GitHub runner (uses zero RAM on ECS)
+          run_ssh "mkdir -p '${REMOTE_DIR}/dist_next'"
+          run_rsync dist/ "${SERVER_USER}@${SERVER_HOST}:${REMOTE_DIR}/dist_next/"
+
+          # 2. Swap dist/ atomically, pull git changes, install deps / restart only when backend changed
+          run_ssh bash -s -- "$REMOTE_DIR" "$DEPS_CHANGED" "$BACKEND_CHANGED" "$SERVER_RESTART_CMD" <<'REMOTE_EOF'
+            set -euo pipefail
+            REMOTE_DIR="$1"
+            DEPS_CHANGED="$2"
+            BACKEND_CHANGED="$3"
+            SERVER_RESTART_CMD="$4"
+
+            cd "$REMOTE_DIR"
+            rm -rf dist_old
+            if [ -d dist ]; then mv dist dist_old; fi
+            mv dist_next dist
+            rm -rf dist_old
+
+            git pull --ff-only || true
+
+            if [ "$DEPS_CHANGED" = "true" ]; then
+              npm config set registry https://registry.npmmirror.com >/dev/null 2>&1 || true
+              npm install --omit=dev --no-audit --no-fund
+            fi
+
+            if [ "$BACKEND_CHANGED" = "true" ]; then
+              echo "后端代码有变动，正在自动重启服务..."
+              if [ -n "$SERVER_RESTART_CMD" ]; then
+                bash -lc "$SERVER_RESTART_CMD"
+              elif command -v pm2 >/dev/null 2>&1 && pm2 jlist | grep -q "shiguang"; then
+                pm2 restart shiguang-workbench || pm2 restart all
+              elif command -v pm2 >/dev/null 2>&1; then
+                pm2 restart all || true
+              else
+                echo "提示：未检测到 PM2 或自定义重启命令，如使用宝塔面板请在 SERVER_RESTART_CMD 中填重启命令或手动点一次重启。"
+              fi
+            else
+              echo "本次仅更新了前端页面，dist 已无缝替换，无需重启 Node 服务！"
+            fi
+REMOTE_EOF
+
+      - name: Health check
+        if: steps.check.outputs.ready == 'true'
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+        run: |
+          sleep 2
+          curl -fsS --max-time 10 "http://${SERVER_HOST}:3000/api/health" || echo "健康检查暂未返回（若走 80/443 域名代理可忽略）"

@@ -377,7 +377,7 @@ export async function runWorkbenchAiCommand(body: unknown): Promise<WorkbenchCom
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
       const interaction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-helium',
         input: contentBlocks,
         system_instruction: buildSystemInstruction(context),
         generation_config: {
@@ -391,11 +391,22 @@ export async function runWorkbenchAiCommand(body: unknown): Promise<WorkbenchCom
         store: false,
       });
 
-      const rawOutput = interaction.output_text?.trim() || '';
+      const rawSteps = (interaction as unknown as { outputs?: Array<{ text?: unknown }> }).outputs;
+      const rawTextFromOutputs = Array.isArray(rawSteps)
+        ? rawSteps
+            .map((part) => (part && typeof part.text === 'string' ? part.text : ''))
+            .join('')
+            .trim()
+        : '';
+      const rawOutput = (interaction.output_text?.trim() || rawTextFromOutputs).trim();
       if (!rawOutput) {
         throw new Error('模型未返回有效结果，请重试');
       }
-      const parsed = JSON.parse(rawOutput) as Partial<WorkbenchCommandResult>;
+      const cleanedJson = rawOutput
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+      const parsed = JSON.parse(cleanedJson) as Partial<WorkbenchCommandResult>;
       const reply = typeof parsed.reply === 'string' && parsed.reply.trim() ? parsed.reply.trim() : '已为你处理完成。';
       const actions = Array.isArray(parsed.actions)
         ? parsed.actions.filter((a): a is WorkbenchAiAction => Boolean(a && typeof a === 'object' && typeof a.type === 'string'))

@@ -137,3 +137,19 @@ pm2 startup
 3. **生成 `.env`**：写入强随机 `SYNC_PASSPHRASE`（至少 8 位）与 `SESSION_SECRET`（至少 32 位）并告知用户。
 4. **启动并自检**：使用 `NODE_ENV=production node server.ts`（通过宝塔 Node 项目或 PM2 常驻），验证 `GET http://127.0.0.1:3000/api/health` 与 `GET http://127.0.0.1:3000/api/sync/status` 均返回 `{"ok":true,...}`。
 5. **放行端口与代理**：提醒用户在阿里云防火墙和宝塔「安全」同时放行 `3000` 端口；若用户有已备案域名，则按 `nginx.conf.example` 配置 Nginx HTTPS 与 `/ws/sync` WebSocket 转发。
+
+---
+
+## 六、GitHub Actions 自动构建与免重启部署（最省心）
+
+项目已内置 `.github/workflows/deploy-ecs.yml`。配置一次后，以后在 AI Studio 同步到 GitHub 就会**自动在云端打包并推送到你的服务器**（完全不占用小服务器内存，且仅改前端时不重启服务）：
+
+1. 打开你的 GitHub 仓库 → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**。
+2. 添加以下密钥：
+   - `SERVER_HOST`：服务器公网 IP（例如 `123.56.158.86`）
+   - `SERVER_USER`：SSH 用户名（例如 `admin`）
+   - `SERVER_PASSWORD`：SSH 登录密码（或改填 `SERVER_SSH_KEY` 放私钥，二选一即可）
+   - `SERVER_PATH`（可选）：项目绝对路径（如 `/home/admin/shiguang` 或 `/www/wwwroot/shiguang`，不填时会自动检测）
+   - `SERVER_RESTART_CMD`（可选）：后端改动时的重启命令（使用 PM2 时会自动重启；若是 systemd 或宝塔可自定义）
+3. 配置完成后，每次推代码都会自动构建并热替换 `dist/`，几十秒后直接刷新网页即可看到最新版。
+

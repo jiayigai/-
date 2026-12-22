@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import type { MarketQuotesPayload } from '../types/market';
-import { buildApiUrl } from '../utils/serverEndpoint';
+import { fetchApiWithFallback } from '../utils/serverEndpoint';
 import { useWorkbench } from '../context/WorkbenchContext';
 
 const LOCAL_QUOTES_CACHE_KEY = 'shiguang-market-quotes-cache-v1';
@@ -321,12 +321,14 @@ export const MarketMiniWidget: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(buildApiUrl(`/api/market/quotes${force ? '?refresh=1' : ''}`), {
-        cache: 'no-store',
-      });
-      const data = (await res.json()) as MarketQuotesPayload & { ok?: boolean; error?: string };
+      const res = await fetchApiWithFallback(
+        `/api/market/quotes${force ? '?refresh=1' : ''}`,
+        { cache: 'no-store' },
+        { preferSameOrigin: true, timeoutMs: 25_000 },
+      );
+      const data = (await res.json().catch(() => ({}))) as MarketQuotesPayload & { ok?: boolean; error?: string };
       if (!res.ok || !data.ok) {
-        throw new Error(data.error || '拉取行情失败');
+        throw new Error(data.error || `拉取行情失败 (${res.status})`);
       }
       setQuotes(data);
       try {

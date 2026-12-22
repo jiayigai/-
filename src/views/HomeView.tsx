@@ -234,6 +234,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenAiAssistant }) => {
     () => state.events.filter((e) => e.date === t),
     [state.events, t],
   );
+  const todayEventIds = useMemo(() => new Set(todayEvents.map((e) => e.id)), [todayEvents]);
 
   const hs = state.habitScore;
   const homeScoreRec = hs.records[t] || emptyScoreRecord(t, hs.rules);
@@ -457,7 +458,13 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenAiAssistant }) => {
                 const to = minutesOf(block.end);
                 const items = [
                   ...todayTasks
-                    .filter((task) => task.time && minutesOf(task.time) >= from && minutesOf(task.time) < to)
+                    .filter(
+                      (task) =>
+                        task.time &&
+                        !(task.recurrenceSourceId?.startsWith('ev_') && todayEventIds.has(task.recurrenceSourceId.slice(3))) &&
+                        minutesOf(task.time) >= from &&
+                        minutesOf(task.time) < to,
+                    )
                     .map((task) => ({ kind: 'task' as const, task, at: task.time })),
                   ...todayEvents
                     .filter((ev) => {
