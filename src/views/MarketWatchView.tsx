@@ -20,6 +20,7 @@ import {
   cloneTeamState,
   DEFAULT_PORTFOLIO_20W,
   DEFAULT_TEAM_STATE,
+  migratePortfolioState,
   type EtfScanIndexSummary,
   type MarketQuotesPayload,
   type Portfolio20wState,
@@ -72,12 +73,15 @@ function loadLocalPortfolio(): Portfolio20wState {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<Portfolio20wState>;
       if (parsed && typeof parsed.total_budget === 'number' && parsed.targets) {
-        return {
-          total_budget: parsed.total_budget,
-          plan_b_deadline: String(parsed.plan_b_deadline || DEFAULT_PORTFOLIO_20W.plan_b_deadline),
-          dividend_yield: typeof parsed.dividend_yield === 'number' ? parsed.dividend_yield : null,
-          targets: parsed.targets,
-        };
+        const { state, migrated } = migratePortfolioState(parsed);
+        if (migrated) {
+          try {
+            localStorage.setItem(LOCAL_PORTFOLIO_KEY, JSON.stringify(state));
+          } catch {
+            // ignore storage quota
+          }
+        }
+        return state;
       }
     }
   } catch {
@@ -236,11 +240,12 @@ export const MarketWatchView: React.FC = () => {
         hasEtfSnapshot?: boolean;
       };
       if (data.ok && data.teamState && data.portfolio) {
+        const { state: migratedPortfolio } = migratePortfolioState(data.portfolio);
         persistLocalTeam(data.teamState);
-        persistLocalPortfolio(data.portfolio);
+        persistLocalPortfolio(migratedPortfolio);
         setDivDraft(
-          data.portfolio.dividend_yield !== null && data.portfolio.dividend_yield !== undefined
-            ? String(data.portfolio.dividend_yield)
+          migratedPortfolio.dividend_yield !== null && migratedPortfolio.dividend_yield !== undefined
+            ? String(migratedPortfolio.dividend_yield)
             : '',
         );
         if (data.dataDir) setServerDataDir(data.dataDir);
@@ -384,6 +389,28 @@ export const MarketWatchView: React.FC = () => {
             statusKind = 'near';
             statusText = '逼近';
           }
+        }
+      } else if (cfg.mode === 'pt_and_ma250') {
+        const tgtPt = nxt.pt ?? 0;
+        const tgtDev = nxt.ma250_dev ?? 0;
+        nextDesc = `第${stepNo}批 ${tgtPt}点 & 年线${tgtDev >= 0 ? '+' : ''}${tgtDev.toFixed(0)}% (${nxt.amt}万)`;
+        const distPt = (tgtPt / close - 1) * 100;
+        distStr = `点位 ${distPt > 0 ? '+' : ''}${distPt.toFixed(1)}%`;
+        const hitPt = close <= tgtPt;
+        const hitMa = dev250 <= tgtDev;
+        if (hitPt && hitMa) {
+          statusKind = 'trigger';
+          statusText = '双条件触发';
+          alertText = `${name} 同时击穿 ${tgtPt} 点且偏离年线 ${tgtDev}%，触发第${stepNo}批买点（${nxt.amt}万），可叠加核对 PE≤11 倍。`;
+        } else if (hitPt) {
+          statusKind = 'near';
+          statusText = '触点位(待年线)';
+        } else if (hitMa) {
+          statusKind = 'near';
+          statusText = '触年线(待点位)';
+        } else if (distPt >= -3.5 && dev250 - tgtDev <= 3.0) {
+          statusKind = 'near';
+          statusText = '逼近';
         }
       } else if (cfg.mode === 'pt_or_ma250') {
         const tgtPt = nxt.pt ?? 0;
@@ -1053,9 +1080,11 @@ export const MarketWatchView: React.FC = () => {
                               const cond =
                                 row.cfg.mode === 'ma250_div'
                                   ? `年线${(b.ma250_dev ?? 0) >= 0 ? '+' : ''}${b.ma250_dev}% & 股息≥${b.div}%`
-                                  : row.cfg.mode === 'pt_or_ma250'
-                                    ? `${b.pt}点 或 年线${b.ma250_dev}%`
-                                    : `${b.pt} 点`;
+                                  : row.cfg.mode === 'pt_and_ma250'
+                                    ? `${b.pt}点 & 年线${b.ma250_dev}%`
+                                    : row.cfg.mode === 'pt_or_ma250'
+                                      ? `${b.pt}点 或 年线${b.ma250_dev}%`
+                                      : `${b.pt} 点`;
                               return (
                                 <div
                                   key={idx}

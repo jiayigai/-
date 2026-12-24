@@ -16,7 +16,7 @@ export interface PortfolioBatch {
   amt: number;
 }
 
-export type PortfolioTargetMode = 'pt' | 'ma250_div' | 'pt_or_ma250';
+export type PortfolioTargetMode = 'pt' | 'ma250_div' | 'pt_or_ma250' | 'pt_and_ma250';
 
 export interface PortfolioTargetConfig {
   index_key: string;
@@ -32,11 +32,14 @@ export interface PortfolioTargetConfig {
 }
 
 export interface Portfolio20wState {
+  rules_version?: number;
   total_budget: number;
   plan_b_deadline: string;
   dividend_yield?: number | null;
   targets: Record<string, PortfolioTargetConfig>;
 }
+
+export const PORTFOLIO_RULES_VERSION = 2;
 
 export interface LiveTickerQuote {
   code: string;
@@ -104,6 +107,7 @@ export const DEFAULT_TEAM_STATE: TeamPositionState = {
 };
 
 export const DEFAULT_PORTFOLIO_20W: Portfolio20wState = {
+  rules_version: PORTFOLIO_RULES_VERSION,
   total_budget: 20.0,
   plan_b_deadline: '2027-03-31',
   dividend_yield: null,
@@ -118,10 +122,10 @@ export const DEFAULT_PORTFOLIO_20W: Portfolio20wState = {
       mode: 'pt',
       plan_b: true,
       batches: [
-        { pt: 3600, amt: 1.0 },
-        { pt: 3400, amt: 1.0 },
-        { pt: 3200, amt: 1.0 },
-        { pt: 3000, amt: 1.0 },
+        { pt: 3750, amt: 0.7 },
+        { pt: 3550, amt: 0.9 },
+        { pt: 3350, amt: 1.1 },
+        { pt: 3100, amt: 1.3 },
       ],
     },
     中证500: {
@@ -134,10 +138,10 @@ export const DEFAULT_PORTFOLIO_20W: Portfolio20wState = {
       mode: 'pt',
       plan_b: true,
       batches: [
-        { pt: 5700, amt: 0.5 },
-        { pt: 5200, amt: 0.5 },
-        { pt: 4800, amt: 0.5 },
-        { pt: 4400, amt: 0.5 },
+        { pt: 6000, amt: 0.3 },
+        { pt: 5500, amt: 0.5 },
+        { pt: 5000, amt: 0.6 },
+        { pt: 4600, amt: 0.6 },
       ],
     },
     '创业板/科创综指': {
@@ -195,9 +199,9 @@ export const DEFAULT_PORTFOLIO_20W: Portfolio20wState = {
       bought: 0,
       mode: 'ma250_div',
       batches: [
-        { ma250_dev: 0.0, div: 5.0, amt: 0.6 },
-        { ma250_dev: -5.0, div: 5.3, amt: 0.7 },
-        { ma250_dev: -8.0, div: 5.6, amt: 0.7 },
+        { ma250_dev: 0.0, div: 4.8, amt: 0.6 },
+        { ma250_dev: -5.0, div: 5.05, amt: 0.7 },
+        { ma250_dev: -9.0, div: 5.3, amt: 0.7 },
       ],
     },
     国证自由现金流: {
@@ -207,15 +211,22 @@ export const DEFAULT_PORTFOLIO_20W: Portfolio20wState = {
       em_alt: 'sz980092',
       budget: 2.0,
       bought: 0,
-      mode: 'pt_or_ma250',
+      mode: 'pt_and_ma250',
       batches: [
-        { pt: 4500, ma250_dev: 0.0, amt: 0.6 },
-        { pt: 4200, ma250_dev: -6.0, amt: 0.7 },
-        { pt: 3900, ma250_dev: -12.0, amt: 0.7 },
+        { pt: 4550, ma250_dev: -12.0, amt: 0.5 },
+        { pt: 4250, ma250_dev: -18.0, amt: 0.7 },
+        { pt: 3950, ma250_dev: -24.0, amt: 0.8 },
       ],
     },
   },
 };
+
+const V2_UPDATED_TARGETS = [
+  '中证A500(锚沪深300)',
+  '中证500',
+  '红利低波100',
+  '国证自由现金流',
+] as const;
 
 export function cloneTeamState(src: TeamPositionState = DEFAULT_TEAM_STATE): TeamPositionState {
   return JSON.parse(JSON.stringify(src)) as TeamPositionState;
@@ -223,4 +234,47 @@ export function cloneTeamState(src: TeamPositionState = DEFAULT_TEAM_STATE): Tea
 
 export function clonePortfolioState(src: Portfolio20wState = DEFAULT_PORTFOLIO_20W): Portfolio20wState {
   return JSON.parse(JSON.stringify(src)) as Portfolio20wState;
+}
+
+export function migratePortfolioState(parsed: Partial<Portfolio20wState>): {
+  state: Portfolio20wState;
+  migrated: boolean;
+} {
+  const version = typeof parsed.rules_version === 'number' ? parsed.rules_version : 1;
+  const targets: Record<string, PortfolioTargetConfig> = JSON.parse(
+    JSON.stringify(parsed.targets || {}),
+  ) as Record<string, PortfolioTargetConfig>;
+
+  let migrated = false;
+  if (version < PORTFOLIO_RULES_VERSION) {
+    for (const key of V2_UPDATED_TARGETS) {
+      const defTarget = DEFAULT_PORTFOLIO_20W.targets[key];
+      const existing = targets[key];
+      if (!defTarget) continue;
+      if (existing) {
+        const clampedBought = Math.max(0, Math.min(defTarget.batches.length, Number(existing.bought) || 0));
+        targets[key] = {
+          ...existing,
+          mode: defTarget.mode,
+          budget: defTarget.budget,
+          bought: clampedBought,
+          batches: JSON.parse(JSON.stringify(defTarget.batches)) as PortfolioBatch[],
+        };
+      } else {
+        targets[key] = JSON.parse(JSON.stringify(defTarget)) as PortfolioTargetConfig;
+      }
+    }
+    migrated = true;
+  }
+
+  return {
+    state: {
+      rules_version: PORTFOLIO_RULES_VERSION,
+      total_budget: typeof parsed.total_budget === 'number' ? parsed.total_budget : DEFAULT_PORTFOLIO_20W.total_budget,
+      plan_b_deadline: String(parsed.plan_b_deadline || DEFAULT_PORTFOLIO_20W.plan_b_deadline),
+      dividend_yield: typeof parsed.dividend_yield === 'number' ? parsed.dividend_yield : null,
+      targets,
+    },
+    migrated,
+  };
 }

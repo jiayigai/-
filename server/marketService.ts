@@ -6,6 +6,7 @@ import {
   cloneTeamState,
   DEFAULT_PORTFOLIO_20W,
   DEFAULT_TEAM_STATE,
+  migratePortfolioState,
   type EtfScanIndexSummary,
   type IndexTechnicalSnapshot,
   type LiveTickerQuote,
@@ -260,12 +261,11 @@ export function createMarketService(baseDataDir: string) {
       const raw = await fs.readFile(portfolioFile, 'utf8');
       const parsed = JSON.parse(raw) as Partial<Portfolio20wState>;
       if (parsed && typeof parsed.total_budget === 'number' && parsed.targets && typeof parsed.targets === 'object') {
-        return {
-          total_budget: parsed.total_budget,
-          plan_b_deadline: String(parsed.plan_b_deadline || DEFAULT_PORTFOLIO_20W.plan_b_deadline),
-          dividend_yield: typeof parsed.dividend_yield === 'number' ? parsed.dividend_yield : null,
-          targets: parsed.targets,
-        };
+        const { state, migrated } = migratePortfolioState(parsed);
+        if (migrated) {
+          await atomicWrite(portfolioFile, state).catch(() => undefined);
+        }
+        return state;
       }
     } catch {
       // create default lazily
